@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <GetBookingCalendarDaysResponse xmlns="http://www.rco.se/Api/Mobile">
+      <GetBookingCalendarDaysResult>
+        <BookDay>
+          <BookDate>2026-12-01</BookDate>
+          <BookDayPassesAmount>3</BookDayPassesAmount>
+          <BookPasses>
+            <BookDayPass>
+              <PassIndex>0</PassIndex>
+              <StartTime>07:00</StartTime>
+              <EndTime>10:00</EndTime>
+              <PassAvailability>
+                <Availability>
+                  <IsFree>true</IsFree>
+                  <IsBookable>true</IsBookable>
+                  <HasAnythingBooked>false</HasAnythingBooked>
+                </Availability>
+              </PassAvailability>
+            </BookDayPass>
+            <BookDayPass>
+              <PassIndex>1</PassIndex>
+              <StartTime>10:00</StartTime>
+              <EndTime>13:00</EndTime>
+              <PassAvailability>
+                <Availability>
+                  <IsFree>false</IsFree>
+                  <IsBookable>true</IsBookable>
+                  <HasAnythingBooked>true</HasAnythingBooked>
+                </Availability>
+              </PassAvailability>
+            </BookDayPass>
+            <BookDayPass>
+              <PassIndex>2</PassIndex>
+              <StartTime>13:07</StartTime>
+              <EndTime>16:07</EndTime>
+              <PassAvailability>
+                <Availability>
+                  <IsFree>true</IsFree>
+                  <IsBookable>false</IsBookable>
+                  <HasAnythingBooked>false</HasAnythingBooked>
+                </Availability>
+              </PassAvailability>
+            </BookDayPass>
+          </BookPasses>
+        </BookDay>
+      </GetBookingCalendarDaysResult>
+    </GetBookingCalendarDaysResponse>
+  </soap:Body>
+</soap:Envelope>

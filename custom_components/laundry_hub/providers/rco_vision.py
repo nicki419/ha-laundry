@@ -550,7 +550,14 @@ class RcoVisionProvider(LaundryProvider):
         start: datetime | None = None,
         duration: timedelta | None = None,
     ) -> Reservation:
-        """Book the machine group identified by ``machine_id`` for its next slot."""
+        """Book a machine.
+
+        Two vendor flows exist. Without ``start`` the "next free slot for this
+        machine group" flow is used (``SetBookMachineGroup``). With ``start`` the
+        booking goes through the calendar instead: ``GetBookingCalendarDays``
+        finds the pass whose start time matches, then ``SetBookPass`` books that
+        pass index.
+        """
         guid = self._require_login()
         if not self.capabilities.booking:
             raise LaundryCapabilityError("Bookings are not supported")
@@ -558,6 +565,10 @@ class RcoVisionProvider(LaundryProvider):
         machine = snapshot.machine(machine_id)
         if machine is None:
             raise LaundryNotFoundError(f"Unknown machine {machine_id!r}")
+        venue = snapshot.venue(venue_id or machine.venue_id)
+        if start is not None:
+            return await self._async_book_slot(guid, machine, venue, start, duration)
+
         group_index = machine.extra.get("group_index")
         if group_index is None:
             raise LaundryNotFoundError(f"Machine {machine_id!r} has no bookable group")
@@ -571,7 +582,7 @@ class RcoVisionProvider(LaundryProvider):
             booked_end = self._combine(values[0], values[3]) or booked_start + timedelta(hours=3)
             name = values[1] or machine.name
         else:
-            booked_start = start or snapshot.fetched_at
+            booked_start = snapshot.fetched_at
             booked_end = booked_start + (duration or timedelta(hours=3))
             name = machine.name
         return Reservation(
@@ -583,6 +594,112 @@ class RcoVisionProvider(LaundryProvider):
             end=booked_end if booked_end > booked_start else booked_start + timedelta(hours=3),
             can_cancel=self.capabilities.cancellation,
         )
+
+    async def _async_book_slot(
+        self,
+        guid: str,
+        machine: Machine,
+        venue: Venue | None,
+        start: datetime,
+        duration: timedelta | None,
+    ) -> Reservation:
+        """Book a specific start time through the vendor's calendar/pass flow."""
+        if venue is None:
+            raise LaundryNotFoundError(f"Unknown venue for machine {machine.id!r}")
+        unit_index = venue.extra.get("index")
+        if unit_index is not None:
+            await self._call_result(
+                "ConnectToUnit", {"loginguid": guid, "unitindex": int(unit_index)}
+            )
+        local_start = start.astimezone(self._tz)
+        calendar = await self._call_result(
+            "GetBookingCalendarDays",
+            {
+                "loginguid": guid,
+                "startDate": local_start.strftime(TIME_FORMAT),
+                "endDate": (local_start + timedelta(days=1)).strftime(TIME_FORMAT),
+            },
+        )
+        candidates = [
+            slot for slot in self._parse_slots(calendar) if slot["free"] and slot["bookable"]
+        ]
+        if duration is not None:
+            matching_length = [
+                slot for slot in candidates if slot["end"] - slot["start"] == duration
+            ]
+            candidates = matching_length or candidates
+        wanted = start.astimezone(UTC)
+        slot = next((item for item in candidates if item["start"] == wanted), None)
+        if slot is None and candidates:
+            tolerance = timedelta(minutes=15)
+            nearest = min(candidates, key=lambda item: abs(item["start"] - wanted))
+            slot = nearest if abs(nearest["start"] - wanted) <= tolerance else None
+        if slot is None:
+            raise LaundryBookingError(
+                f"No bookable slot on {machine.name} at {local_start:%Y-%m-%d %H:%M}",
+                code=-3,
+            )
+        await self._call_result(
+            "SetBookPass",
+            {
+                "loginguid": guid,
+                "SystemDate": slot["start"].astimezone(self._tz).strftime(TIME_FORMAT),
+                "passindex": int(slot["pass_index"]),
+            },
+        )
+        return Reservation(
+            id=f"pass-{slot['pass_index']}-{slot['start']:%Y%m%d%H%M}",
+            venue_id=venue.id,
+            machine_id=machine.id,
+            machine_name=machine.name,
+            start=slot["start"],
+            end=slot["end"],
+            can_cancel=self.capabilities.cancellation,
+            extra={"pass_index": slot["pass_index"]},
+        )
+
+    def _parse_slots(self, result: ET.Element) -> list[dict[str, Any]]:
+        """Return the calendar's passes as normalised slot dicts.
+
+        Shape (from ``XmlCalendarParser``): ``BookDay`` carries ``BookDate`` and
+        ``BookPasses``; each ``BookDayPass`` has ``PassIndex``, ``StartTime``,
+        ``EndTime`` and ``PassAvailability/Availability`` with ``IsFree`` and
+        ``IsBookable``.
+        """
+        slots: list[dict[str, Any]] = []
+        for day in _descendants(result, "BookDay"):
+            date_text = _child_text(day, "BookDate")
+            for node in _descendants(day, "BookDayPass"):
+                raw_index = _child_text(node, "PassIndex")
+                start_text = _child_text(node, "StartTime")
+                end_text = _child_text(node, "EndTime")
+                if raw_index is None or not start_text or not end_text:
+                    continue
+                try:
+                    pass_index = int(raw_index)
+                except ValueError:
+                    continue
+                start_dt = self._combine(date_text, start_text) if date_text else None
+                end_dt = self._combine(date_text, end_text) if date_text else None
+                if start_dt is None or end_dt is None:
+                    continue
+                availability = next(iter(_descendants(node, "Availability")), None)
+                is_free = (
+                    _child_text(availability, "IsFree") if availability is not None else "true"
+                )
+                is_bookable = (
+                    _child_text(availability, "IsBookable") if availability is not None else "true"
+                )
+                slots.append(
+                    {
+                        "pass_index": pass_index,
+                        "start": start_dt,
+                        "end": end_dt,
+                        "free": str(is_free).lower() in ("true", "1"),
+                        "bookable": str(is_bookable).lower() in ("true", "1"),
+                    }
+                )
+        return slots
 
     async def async_cancel(self, reservation_id: str, *, venue_id: str | None = None) -> None:
         """Cancel a reservation by its vendor index."""

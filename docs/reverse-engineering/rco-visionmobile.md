@@ -180,8 +180,14 @@ Times: the server returns wall-clock venue time with **no timezone**
 
 ## Booking flow (as implemented)
 
-Two booking models exist in this API. The integration uses the machine-group one,
-because it is the one the app's status screen drives:
+Two booking models exist in this API, and the integration supports both. The
+choice is driven by whether the caller asked for a specific time:
+
+- **`start` given** → calendar/pass flow (below).
+- **`start` omitted** → machine-group flow (the one the app's status screen
+  drives), which books "the next free slot" for the group.
+
+The machine-group flow:
 
 ```
 GetMachineGroupTypes → SetBookMachineGroupTypes(typeindex)
@@ -194,9 +200,28 @@ The machine group index is captured per machine in the snapshot
 (`Machine.extra["group_index"]`), which is why the provider can book by the
 `machine_id` a Home Assistant entity exposes.
 
-The alternative *pass* model (`GetBookingCalendarDays` → `SetBookPass(passindex)`)
-returns richer slots (start/end/availability per pass) and is the natural next
-feature: `services.yaml` already carries `start` and `duration`.
+The *pass* (time-slot) flow, used when a caller asks for a specific start time:
+
+```
+GetBookingCalendarDays(startDate, endDate)   → BookDay{ BookDate, BookPasses }
+BookDayPass{ PassIndex, StartTime, EndTime, PassAvailability/Availability }
+    Availability{ IsFree, IsBookable, HasAnythingBooked }
+SetBookPass(SystemDate, passindex)           → status code
+```
+
+Selection rules, all enforced in code and covered by tests:
+
+1. Only passes with `IsFree=true` **and** `IsBookable=true` are candidates.
+2. If the caller supplied `duration`, candidates whose length matches are
+   preferred; if none match, the remaining candidates are still allowed.
+3. An exact start-time match is booked. Otherwise the nearest candidate within
+   15 minutes is used; beyond that the call fails with
+   `LaundryBookingError(code=-3)` rather than silently booking the wrong hour.
+4. `SystemDate` is sent as venue-local `yyyy-MM-dd'T'HH:mm:ss`, and the returned
+   reservation carries the slot's real start/end (UTC internally).
+
+This matters because a "free" pass can still be unbookable (reserved for the
+terminal), and because a caller who asks for 07:00 must not be handed 13:07.
 
 ## Unknowns
 

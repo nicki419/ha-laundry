@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -244,6 +244,62 @@ async def test_cancel_with_garbage_id() -> None:
     with pytest.raises(LaundryNotFoundError):
         await provider.async_cancel("nope/abc")
     assert len(provider.session.calls) == calls
+
+
+# -- slot ("pass") bookings ---------------------------------------------
+async def test_book_with_start_uses_the_calendar_pass_flow() -> None:
+    """A requested start time books the matching calendar pass, not a group."""
+    session = rco_session()
+    provider = RcoVisionProvider({**BASE}, session=session)
+    await provider.async_connect()
+
+    start = datetime(2026, 12, 1, 7, 0, tzinfo=CPH)
+    reservation = await provider.async_book("vask_1", start=start)
+
+    operations = [call["data"].split("<soap:Body><")[1].split(" ")[0] for call in session.calls]
+    assert "GetBookingCalendarDays" in operations
+    assert "SetBookPass" in operations
+    assert "SetBookMachineGroup" not in operations
+
+    book_call = next(call for call in session.calls if "<SetBookPass " in call["data"])
+    assert '<passindex xsi:type="xsd:int">0</passindex>' in book_call["data"]
+    assert '<SystemDate xsi:type="xsd:string">2026-12-01T07:00:00</SystemDate>' in book_call["data"]
+
+    assert reservation.start == datetime(2026, 12, 1, 7, 0, tzinfo=CPH).astimezone(UTC)
+    assert reservation.end == datetime(2026, 12, 1, 10, 0, tzinfo=CPH).astimezone(UTC)
+    assert reservation.machine_name == "Vask 1"
+    assert reservation.extra["pass_index"] == 0
+
+
+async def test_book_refuses_a_taken_slot() -> None:
+    """A slot that is free=no is never booked; the call fails cleanly."""
+    session = rco_session()
+    provider = RcoVisionProvider({**BASE}, session=session)
+    await provider.async_connect()
+
+    start = datetime(2026, 12, 1, 10, 0, tzinfo=CPH)  # pass 1 is taken
+    with pytest.raises(LaundryBookingError) as err:
+        await provider.async_book("vask_1", start=start)
+    assert err.value.code == -3
+    assert not any("<SetBookPass " in call["data"] for call in session.calls)
+
+
+async def test_book_refuses_a_not_bookable_slot() -> None:
+    """IsBookable=false is respected even when the slot looks free."""
+    provider = _provider()
+    await provider.async_connect()
+    start = datetime(2026, 12, 1, 13, 7, tzinfo=CPH)  # pass 2: free but not bookable
+    with pytest.raises(LaundryBookingError):
+        await provider.async_book("vask_1", start=start)
+
+
+async def test_book_matches_slot_with_requested_duration() -> None:
+    """A duration hint narrows the candidate list before matching."""
+    provider = _provider()
+    await provider.async_connect()
+    start = datetime(2026, 12, 1, 7, 0, tzinfo=CPH)
+    reservation = await provider.async_book("vask_1", start=start, duration=timedelta(hours=3))
+    assert reservation.end - reservation.start == timedelta(hours=3)
 
 
 # -- transport failures --------------------------------------------------

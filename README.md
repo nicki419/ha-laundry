@@ -64,7 +64,7 @@ resources:
 | Machine status | ✅ endpoints + envelope confirmed | ✅ confirmed, all fields |
 | Balance | ✅ parsed from the account payload | ✅ confirmed |
 | Bookings (read) | ✅ parsed | ✅ confirmed |
-| Book a machine | ❌ not mapped — capability disabled | ✅ `SetBookMachineGroup` |
+| Book a machine | ❌ not mapped — capability disabled | ✅ group flow, plus calendar pass slots when `start` is given |
 | Cancel a booking | ❌ not mapped — capability disabled | ✅ `DelBookUserBookings` |
 | Notifications | ✅ derived locally from state changes | ✅ derived locally |
 

@@ -93,6 +93,8 @@ def rco_session(**overrides: str) -> FakeSession:
         "GetBookUserBookingCount": load_text("rco/get_book_user_booking_count.xml"),
         "GetBookUserBookings": load_text("rco/get_book_user_bookings.xml"),
         "SetBookMachineGroup": load_text("rco/set_book_machine_group.xml"),
+        "GetBookingCalendarDays": load_text("rco/get_booking_calendar_days.xml"),
+        "SetBookPass": load_text("rco/set_book_pass.xml"),
         "DelBookUserBookings": load_text("rco/del_book_user_bookings.xml"),
     }
     responses.update(overrides)
