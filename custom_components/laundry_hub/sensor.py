@@ -239,11 +239,7 @@ class LaundryReservationQuotaSensor(VenueEntity, SensorEntity):
     def _rule(self) -> ReservationRule | None:
         """Return the current state of the quota, if it still exists."""
         return next(
-            (
-                rule
-                for rule in self.coordinator.data.reservation_rules
-                if rule.id == self.rule_id
-            ),
+            (rule for rule in self.coordinator.data.reservation_rules if rule.id == self.rule_id),
             None,
         )
 

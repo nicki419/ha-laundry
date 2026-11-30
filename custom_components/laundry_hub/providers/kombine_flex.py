@@ -357,9 +357,7 @@ class KombineFlexProvider(LaundryProvider):
         if not anonymous:
             raise LaundryConnectionError("The server issued no anonymous session")
 
-        localized = await self._get(
-            "System/Localization3", session=anonymous, domain=self._domain
-        )
+        localized = await self._get("System/Localization3", session=anonymous, domain=self._domain)
         anonymous = str(localized.get("Session") or anonymous)
         if localized.get("AppName"):
             self._server_name = str(localized["AppName"])
@@ -377,9 +375,7 @@ class KombineFlexProvider(LaundryProvider):
         if not session:
             raise LaundryAuthError("Login succeeded but no session id was returned")
         self._session_id = str(session)
-        _LOGGER.debug(
-            "Logged in to %s (%s) as %s", self._base_url, self._domain, self._username
-        )
+        _LOGGER.debug("Logged in to %s (%s) as %s", self._base_url, self._domain, self._username)
 
     async def async_fetch_snapshot(self) -> Snapshot:
         """Read the user overview and the live board.
@@ -520,9 +516,7 @@ class KombineFlexProvider(LaundryProvider):
         instead of assuming one global limit.
         """
         rules: list[ReservationRule] = []
-        by_location = {
-            venue.extra.get("location_id"): venue for venue in venues
-        }
+        by_location = {venue.extra.get("location_id"): venue for venue in venues}
         for section in coerce_iterable(bookings.get("Sections")):
             if not isinstance(section, Mapping):
                 continue
@@ -728,7 +722,6 @@ def _label_covers(label: str, machine_name: str) -> bool:
 def now_plus(delta: timedelta) -> datetime:
     """Return ``now + delta`` in UTC (used for a remaining-time estimate)."""
     return datetime.now(UTC) + delta
-
 
     # -- operations -------------------------------------------------------
     async def async_book(
