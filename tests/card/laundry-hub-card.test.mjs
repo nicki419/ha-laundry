@@ -52,7 +52,11 @@ class FakeShadowRoot {
   }
 
   querySelector(selector) {
-    if (selector === ".venue-select" && this._html.includes('class="venue-select"')) {
+    const attr = {
+      ".venue-select": 'class="venue-select"',
+      "button[data-show-all]": "data-show-all",
+    }[selector];
+    if (attr && this._html.includes(attr)) {
       if (!this._nodes.has(selector)) this._nodes.set(selector, new FakeNode());
       return this._nodes.get(selector);
     }
@@ -69,6 +73,16 @@ class FakeShadowRoot {
 class FakeElement {
   constructor() {
     this.shadowRoot = null;
+    this.listeners = new Map();
+  }
+
+  addEventListener(type, handler) {
+    this.listeners.set(type, handler);
+  }
+
+  fire(type, event) {
+    const handler = this.listeners.get(type);
+    if (handler) handler(event);
   }
 
   attachShadow() {
@@ -76,7 +90,9 @@ class FakeElement {
     return this.shadowRoot;
   }
 
-  dispatchEvent() {
+  dispatchEvent(event) {
+    const handler = this.listeners.get(event && event.type);
+    if (handler) handler(event);
     return true;
   }
 }
@@ -126,11 +142,13 @@ function machineSensor(venue_id, venue, machine_id, machine_name, machine_state,
   ];
 }
 
-function loadCard() {
+function loadCard(overrides = {}) {
   const tags = {};
   const storage = new Map();
+  const windowOverrides = overrides.window || {};
   const context = vm.createContext({
     console,
+    Event: overrides.Event || globalThis.Event,
     Date,
     Math,
     JSON,
@@ -160,6 +178,8 @@ function loadCard() {
         setItem: (key, value) => storage.set(key, String(value)),
         removeItem: (key) => storage.delete(key),
       },
+      // Overrides go last so a test can inject history/location/dispatchEvent.
+      ...windowOverrides,
     },
   });
   vm.runInContext(CARD_SOURCE, context, { filename: CARD_PATH });
@@ -331,4 +351,133 @@ test("unknown status values render as unknown rather than disappearing", () => {
 
   assert.equal(machineIds(html).length, 1);
   assert.ok(html.includes("Unknown"));
+});
+
+// -- running summary, all-machines link and warnings -------------------
+
+const withAlerts = [
+  ...MULTI_VENUE_STATES,
+  [
+    "binary_sensor.laundry_leak",
+    { state: "on", attributes: { device_class: "moisture", friendly_name: "Laundry water leak" } },
+  ],
+  [
+    `sensor.laundry_${NORDRE}_vask_2_door`,
+    {
+      state: "on",
+      attributes: {
+        venue_id: NORDRE,
+        provider: "mock",
+        machine_id: "vask_2",
+        device_class: "door",
+        friendly_name: "Vask 2 · Door",
+      },
+    },
+  ],
+];
+
+test("running_only shows just the running machines and an All machines link", () => {
+  const { card } = renderCard(MULTI_VENUE_STATES, {
+    running_only: true,
+    all_machines_path: "/lovelace/laundry",
+  });
+  const html = card.shadowRoot.innerHTML;
+  const ids = machineIds(html);
+
+  assert.deepEqual(ids.sort(), ["tumbler_1", "vask_2"], `running tiles: ${ids}`);
+  assert.ok(html.includes("2 running now"), "chip should count running machines");
+  assert.ok(html.includes("3 free / 8"), "free count still describes the whole room");
+  assert.ok(html.includes("data-show-all"), "running mode needs a link to the full board");
+});
+
+test("the All machines link navigates to the configured view", () => {
+  const pushed = [];
+  const dispatched = [];
+  const { Card } = loadCard({
+    window: {
+      dispatchEvent: (event) => dispatched.push(event.type),
+      history: { pushState: (_state, _title, url) => pushed.push(url) },
+      location: { href: "" },
+    },
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+  });
+  const card = new Card();
+  card.setConfig({
+    type: "custom:laundry-hub-card",
+    running_only: true,
+    all_machines_path: "/lovelace/laundry",
+  });
+  card.hass = makeHass(MULTI_VENUE_STATES);
+
+  card._showAllMachines();
+
+  assert.deepEqual(pushed, ["/lovelace/laundry"]);
+  assert.deepEqual(dispatched, ["location-changed"], "Home Assistant listens on window");
+});
+
+test("a running room with nothing running says so instead of looking broken", () => {
+  const states = [
+    venueSensor(NORDRE, "Nordre Alle 12", "Mock laundromat", 2),
+    machineSensor(NORDRE, "Nordre Alle 12", "vask_1", "Vask 1", "available"),
+    machineSensor(NORDRE, "Nordre Alle 12", "vask_2", "Vask 2", "finished"),
+  ];
+  const { card } = renderCard(states, { running_only: true, all_machines_path: "/laundry" });
+  const html = card.shadowRoot.innerHTML;
+
+  assert.equal(machineIds(html).length, 0);
+  assert.ok(html.includes("Nothing is running right now"));
+  assert.ok(html.includes("data-show-all"));
+});
+
+test("room alerts declared in the config are shown, per-machine ones are not", () => {
+  const { card } = renderCard(withAlerts, {
+    alerts: [
+      { entity: "binary_sensor.laundry_leak", label: "Water leak", icon: "mdi:water-alert" },
+    ],
+  });
+  const html = card.shadowRoot.innerHTML;
+
+  assert.ok(html.includes('class="alerts"'), "room alert banner should render");
+  assert.ok(html.includes("Water leak"));
+  assert.ok(
+    !html.includes("Water leak</span>", "machine tile") &&
+      html.indexOf('data-alert="binary_sensor.laundry_leak"') < html.indexOf('data-machine-id="vask_1"'),
+    "the room alert belongs above the machine grid"
+  );
+  assert.ok(!html.includes('data-alert="sensor.laundry_nordre_alle_12_vask_2_door"'));
+});
+
+test("a warning that belongs to a machine is drawn on that machine's tile", () => {
+  const { card } = renderCard(withAlerts, {
+    alerts: [
+      {
+        entity: `sensor.laundry_${NORDRE}_vask_2_door`,
+        label: "Door open",
+        icon: "mdi:door-open",
+        machine: "vask_2",
+      },
+    ],
+  });
+  const html = card.shadowRoot.innerHTML;
+  const tileStart = html.indexOf('data-machine-id="vask_2"');
+  const nextTile = html.indexOf('data-machine-id="vask_3"');
+  const tile = html.slice(tileStart, nextTile === -1 ? undefined : nextTile);
+
+  assert.ok(tile.includes('class="machine-alert"'), "tile should carry the warning chip");
+  assert.ok(tile.includes("Door open"));
+  assert.ok(!html.includes('class="alerts"'), "no room banner for a per-machine warning");
+});
+
+test("out of order shows as a warning on the machine, not as an alerts banner", () => {
+  const { card } = renderCard(MULTI_VENUE_STATES);
+  const html = card.shadowRoot.innerHTML;
+  const tileStart = html.indexOf('data-machine-id="vask_5"');
+  const tile = html.slice(tileStart, html.indexOf('data-machine-id="vask_6"'));
+
+  assert.ok(tile.includes("Out of order"));
+  assert.ok(!html.includes('class="alerts"'));
 });

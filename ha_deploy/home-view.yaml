@@ -1,0 +1,159 @@
+{
+  "path": "default_view",
+  "title": "Home",
+  "badges": [
+    {
+      "type": "entity",
+      "show_name": false,
+      "show_state": true,
+      "show_icon": true,
+      "entity": "person.nick",
+      "name": "Nick",
+      "state_content": "name"
+    }
+  ],
+  "cards": [
+    {
+      "type": "custom:laundry-hub-card",
+      "title": "Laundry running now",
+      "running_only": true,
+      "all_machines_path": "/lovelace/laundry",
+      "alerts": [
+        {
+          "entity": "binary_sensor.laundry_water_leak",
+          "label": "Water leak",
+          "icon": "mdi:water-alert"
+        }
+      ]
+    },
+    {
+      "type": "weather-forecast",
+      "entity": "weather.forecast_home",
+      "show_forecast": false
+    },
+    {
+      "type": "entities",
+      "entities": [
+        {
+          "entity": "light.bedroom_light",
+          "name": "Lights"
+        },
+        {
+          "entity": "switch.fairy_lights",
+          "icon": "mdi:string-lights"
+        },
+        {
+          "entity": "climate.bedroom_climate"
+        }
+      ],
+      "title": "Bedroom",
+      "state_color": false,
+      "show_header_toggle": false
+    },
+    {
+      "square": false,
+      "type": "grid",
+      "columns": 1,
+      "cards": [
+        {
+          "type": "entities",
+          "entities": [
+            {
+              "entity": "light.living_room_lights"
+            },
+            {
+              "entity": "light.tv_ambient_light"
+            },
+            {
+              "entity": "media_player.lg_webos_tv_4072",
+              "secondary_info": "state"
+            },
+            {
+              "entity": "climate.living_room_climate"
+            }
+          ],
+          "title": "Living Room",
+          "show_header_toggle": false
+        }
+      ]
+    },
+    {
+      "type": "entities",
+      "entities": [
+        {
+          "entity": "switch.0x7c2c67fffe78438c",
+          "name": "Bedside Lamp"
+        },
+        {
+          "entity": "switch.dining_room_table_light",
+          "icon": "mdi:lightbulb"
+        },
+        {
+          "entity": "climate.dining_room_climate"
+        }
+      ],
+      "title": "Dining Room"
+    },
+    {
+      "type": "entities",
+      "entities": [
+        {
+          "entity": "light.kitchen_lights"
+        },
+        {
+          "entity": "switch.kitchen_countertop_lights"
+        },
+        {
+          "entity": "climate.kitchen_climate"
+        }
+      ],
+      "title": "Kitchen",
+      "show_header_toggle": false
+    },
+    {
+      "type": "entities",
+      "entities": [
+        {
+          "entity": "light.wiz_tunable_white_8bd112"
+        },
+        {
+          "entity": "light.hallway_lights",
+          "name": "Hallway Lights"
+        }
+      ],
+      "title": "Hallway",
+      "show_header_toggle": false
+    },
+    {
+      "type": "entities",
+      "entities": [
+        {
+          "entity": "light.bathroom_light"
+        },
+        {
+          "entity": "climate.bathroom_climate"
+        }
+      ],
+      "title": "Bathroom"
+    },
+    {
+      "type": "entities",
+      "entities": [
+        {
+          "entity": "light.storeroom_light"
+        }
+      ],
+      "title": "Storeroom"
+    },
+    {
+      "type": "entities",
+      "entities": [
+        {
+          "entity": "button.zigbee2mqtt_bridge_restart",
+          "name": "Restart"
+        }
+      ],
+      "title": "Zigbee2MQTT Bridge"
+    }
+  ]
+}

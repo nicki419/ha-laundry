@@ -30,11 +30,17 @@ def _generator():
 
 
 def _machine_sensors(package: dict) -> list[dict]:
-    """Return every template sensor that represents an appliance."""
+    """Return the status sensor of every mocked appliance.
+
+    A machine may also have non-status sensors carrying `machine_id` (the
+    per-machine warning in the package does); those are not machine tiles, so
+    only ``* Status`` sensors count as the machine's identity.
+    """
     sensors: list[dict] = []
     for block in package["template"]:
         for sensor in block.get("sensor", []):
-            if "machine_id" in sensor.get("attributes", {}):
+            attributes = sensor.get("attributes", {})
+            if "machine_id" in attributes and str(sensor.get("name", "")).endswith(" Status"):
                 sensors.append(sensor)
     return sensors
 
@@ -75,6 +81,23 @@ def test_machine_sensors_have_the_attributes_the_card_reads() -> None:
 
     names = [sensor["name"] for sensor in _machine_sensors(package)]
     assert len(names) == len(set(names)), "friendly names must be unique"
+
+
+def test_machine_warnings_are_bound_to_their_machine() -> None:
+    """The door warning is a per-machine sensor, not a second machine tile."""
+    package = yaml.safe_load(PACKAGE.read_text(encoding="utf-8"))
+    sensors = [s for block in package["template"] for s in block.get("sensor", [])]
+    warning = next(s for s in sensors if s["name"] == "Vask 1 Door Open Too Long")
+
+    attributes = warning["attributes"]
+    assert attributes["machine_id"] == "vask_1"
+    assert attributes["venue_id"] == "nordre_alle_12"
+    assert attributes["provider"] == "mock"
+    # ... and it must not be mistaken for the machine's status sensor.
+    assert not warning["name"].endswith(" Status")
+    assert warning["unique_id"].startswith("laundry_mock_")
+    # The card binds warnings through the machine attribute, not through naming.
+    assert attributes["machine_name"] == "Vask 1"
 
 
 def test_legacy_control_entities_keep_their_entity_ids() -> None:

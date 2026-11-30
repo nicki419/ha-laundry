@@ -13,6 +13,17 @@
  *                                 across every venue found, remembering the
  *                                 last picked room in localStorage)
  *   compact: false               (optional)
+ *   running_only: true           (optional — "running now" summary; the
+ *                                 "All machines" link still shows everything)
+ *   all_machines_path: /laundry  (optional — view the link jumps to; can also
+ *                                 be a full Lovelace path such as /lovelace/laundry)
+ *   alerts:                      (optional — room-level alerts, see README)
+ *     - entity: binary_sensor.laundry_water_leak
+ *       label: Water leak
+ *       icon: mdi:water-alert
+ *
+ * Per-machine warnings (door left open, leak at the machine, fault) belong to
+ * the machine itself and are drawn on its tile, not in the room banner.
  */
 
 const MACHINE_STATES = [
@@ -73,7 +84,9 @@ const CARD_CSS = `
     border-left: 4px solid var(--machine-color, var(--primary-color));
     border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px;
     background: var(--card-background-color); position: relative;
+    align-content: start;
   }
+  .machine .actions { margin-top: auto; }
   .machine-name { font-weight: 500; font-size: 0.95rem; color: var(--primary-text-color); }
   .machine-kind { font-size: 0.72rem; color: var(--secondary-text-color); text-transform: capitalize; }
   .machine-state { display: flex; align-items: center; gap: 4px; font-size: 0.8rem; color: var(--primary-text-color); }
@@ -97,6 +110,28 @@ const CARD_CSS = `
   .booking-text { font-size: 0.85rem; color: var(--primary-text-color); }
   .booking-sub { font-size: 0.75rem; color: var(--secondary-text-color); }
   .empty { color: var(--secondary-text-color); font-size: 0.85rem; }
+  .all-row { display: flex; justify-content: flex-end; margin-top: 10px; }
+  .all-link {
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    font: inherit; font-size: 0.82rem; padding: 5px 10px; border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(127,127,127,0.3));
+    background: transparent; color: var(--primary-color);
+  }
+  .all-link ha-icon { --mdc-icon-size: 16px; }
+  .alerts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .alert {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+    border-radius: 8px; font-size: 0.8rem; font-weight: 500;
+    background: var(--error-color, #db4437); color: var(--text-primary-color, #fff);
+  }
+  .alert ha-icon { --mdc-icon-size: 16px; }
+  .machine-alerts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .machine-alert {
+    display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px;
+    border-radius: 999px; font-size: 0.7rem; font-weight: 500;
+    background: var(--error-color, #db4437); color: var(--text-primary-color, #fff);
+  }
+  .machine-alert ha-icon { --mdc-icon-size: 13px; }
   .error { color: var(--error-color, #db4437); font-size: 0.8rem; margin-top: 8px; }
 `;
 
@@ -167,6 +202,7 @@ class LaundryHubCard extends HTMLElement {
           machines: new Map(),
           balance: undefined,
           bookings: [],
+          alerts: [],
         });
       }
       const venue = venues.get(attrs.venue_id);
@@ -188,6 +224,18 @@ class LaundryHubCard extends HTMLElement {
         (Number.isFinite(remaining) && remaining > 0
           ? new Date(Date.now() + remaining * 60000).toISOString()
           : null);
+      const machineAlerts = this._machineAlerts(entityId, attrs, state.state);
+      const existing = venue.machines.get(attrs.machine_id);
+      if (existing) {
+        // A second per-machine sensor (remaining time, door, …) contributes its
+        // alerts but never replaces the tile.
+        for (const alert of machineAlerts) {
+          if (!existing.alerts.some((item) => item.label === alert.label)) {
+            existing.alerts.push(alert);
+          }
+        }
+        continue;
+      }
       venue.machines.set(attrs.machine_id, {
         id: attrs.machine_id,
         name:
@@ -208,9 +256,86 @@ class LaundryHubCard extends HTMLElement {
             : undefined,
         rawStatus: attrs.raw_status,
         bookable: attrs.bookable !== false,
+        alerts: machineAlerts,
       });
     }
+    // Room-level alerts are declared in the card config (they usually have no
+    // venue attributes of their own), so they are attached to the room(s) here.
+    for (const item of this._alertConfig()) {
+      if (item.machine) continue;
+      const entityState = hass.states[item.entity];
+      if (!entityState) continue;
+      const targets = item.venue
+        ? [item.venue]
+        : [...venues.keys()];
+      for (const venueId of targets) {
+        const venue = venues.get(venueId);
+        if (!venue) continue;
+        venue.alerts.push({
+          entityId: item.entity,
+          state: entityState.state,
+          attrs: entityState.attributes || {},
+        });
+      }
+    }
     return [...venues.values()];
+  }
+
+  _alertConfig() {
+    const alerts = this._config.alerts;
+    return Array.isArray(alerts) ? alerts.filter((item) => item && item.entity) : [];
+  }
+
+  _alertVenues(alertConfig) {
+    if (alertConfig.venue) return [alertConfig.venue];
+    const venueIds = new Set();
+    for (const state of Object.values((this._hass && this._hass.states) || {})) {
+      const attrs = state.attributes || {};
+      if (attrs.venue_id && attrs.provider) venueIds.add(attrs.venue_id);
+    }
+    return [...venueIds];
+  }
+
+  _isConfiguredAlert(entityId) {
+    return this._alertConfig().some((item) => item.entity === entityId);
+  }
+
+  /**
+   * Return the warnings that belong to a machine.
+   *
+   * Three sources, in order of specificity:
+   *  1. room alerts declared in the config that name this machine (`machine: vask_1`)
+   *  2. entities whose own `machine_id` attribute matches this machine
+   *  3. the machine's own state: a fault is a machine warning, not a room one
+   */
+  _machineAlerts(entityId, attrs, state) {
+    const alerts = [];
+    const active = (value) => value === "on" || value === "true" || value === true;
+    for (const item of this._alertConfig()) {
+      if (item.machine && item.machine === attrs.machine_id) {
+        const entityState = this._hass && this._hass.states ? this._hass.states[item.entity] : undefined;
+        if (entityState && active(entityState.state)) {
+          alerts.push({ label: item.label || "Warning", icon: item.icon || "mdi:alert" });
+        }
+      }
+    }
+    if (this._isConfiguredAlert(entityId)) {
+      return alerts;
+    }
+    const isAlertEntity =
+      (typeof entityId === "string" && entityId.startsWith("binary_sensor.")) ||
+      attrs.device_class === "problem" ||
+      attrs.device_class === "door" ||
+      attrs.device_class === "window";
+    if (isAlertEntity && active(state)) {
+      alerts.push({
+        label: attrs.friendly_name ? String(attrs.friendly_name).replace(/^.*?·\s*/, "") : "Warning",
+        icon: attrs.icon || "mdi:alert",
+      });
+    }
+    // The state line already reads "Out of order"; only add the chip when the
+    // machine is faulty *and* something else is going on worth calling out.
+    return alerts;
   }
 
   _storedVenue() {
@@ -244,9 +369,15 @@ class LaundryHubCard extends HTMLElement {
     return this._venues()
       .map((venue) => {
         const machines = [...venue.machines.values()]
-          .map((m) => `${m.id}:${m.state}:${m.availableAt || ""}`)
+          .map(
+            (m) =>
+              `${m.id}:${m.state}:${m.availableAt || ""}:${(m.alerts || [])
+                .map((alert) => alert.label)
+                .join("+")}`
+          )
           .join(",");
-        return `${venue.id}|${venue.balance || ""}|${venue.bookings.length}|${machines}`;
+        const alerts = (venue.alerts || []).map((alert) => `${alert.entityId}:${alert.state}`).join(",");
+        return `${venue.id}|${venue.balance || ""}|${venue.bookings.length}|${machines}|${alerts}`;
       })
       .join(";");
   }
@@ -301,17 +432,25 @@ class LaundryHubCard extends HTMLElement {
   }
 
   _renderVenue(venue) {
-    const machines = [...venue.machines.values()].sort((a, b) =>
-      a.name.localeCompare(b.name)
-    );
-    const free = machines.filter((m) => m.state === "available").length;
+    const all = [...venue.machines.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const runningOnly = Boolean(this._config.running_only);
+    const machines = runningOnly
+      ? all.filter((machine) => machine.state === "running")
+      : all;
+    const free = all.filter((m) => m.state === "available").length;
     const chips = [];
     if (venue.balance) {
       chips.push(`<span class="chip"><ha-icon icon="mdi:wallet"></ha-icon>${this._escape(venue.balance)}</span>`);
     }
+    const running = all.filter((m) => m.state === "running").length;
     chips.push(
-      `<span class="chip"><ha-icon icon="mdi:washing-machine"></ha-icon>${free} free / ${machines.length}</span>`
+      `<span class="chip"><ha-icon icon="mdi:washing-machine"></ha-icon>${free} free / ${all.length}</span>`
     );
+    if (runningOnly) {
+      chips.push(
+        `<span class="chip"><ha-icon icon="mdi:play-circle-outline"></ha-icon>${running} running now</span>`
+      );
+    }
     const next = this._nextBooking(venue);
     const booking = next
       ? `<div class="booking">
@@ -322,14 +461,41 @@ class LaundryHubCard extends HTMLElement {
            <button class="action" data-cancel="${this._escape(next.id)}" ${next.can_cancel ? "" : "disabled"}>Cancel</button>
          </div>`
       : "";
+    const emptyMessage = runningOnly
+      ? "Nothing is running right now — every machine in this room is free."
+      : "No machines reported for this laundry room.";
     const machinesHtml = machines.length
       ? `<div class="grid">${machines.map((m) => this._renderMachine(venue, m)).join("")}</div>`
-      : `<div class="empty">No machines reported for this laundry room.</div>`;
+      : `<div class="empty">${emptyMessage}</div>`;
+    const allLink = this._config.all_machines_path
+      ? `<div class="all-row">
+           <button class="all-link" data-show-all>
+             <ha-icon icon="mdi:view-grid-outline"></ha-icon>All machines
+           </button>
+         </div>`
+      : "";
     return `
+      ${this._renderRoomAlerts(venue)}
       <div class="chips">${chips.join("")}</div>
       ${machinesHtml}
       ${booking}
+      ${allLink}
     `;
+  }
+
+  _renderRoomAlerts(venue) {
+    const active = (value) => value === "on" || value === "true" || value === true;
+    const alerts = (venue.alerts || []).filter((alert) => active(alert.state));
+    if (!alerts.length) return "";
+    const items = alerts.map((alert) => {
+      const config = this._alertConfig().find((item) => item.entity === alert.entityId) || {};
+      const label = config.label || alert.attrs.friendly_name || alert.entityId;
+      const icon = config.icon || alert.attrs.icon || "mdi:alert";
+      return `<span class="alert" data-alert="${this._escape(alert.entityId)}">
+                <ha-icon icon="${this._escape(icon)}"></ha-icon>${this._escape(label)}
+              </span>`;
+    });
+    return `<div class="alerts">${items.join("")}</div>`;
   }
 
   _renderMachine(venue, machine) {
@@ -345,6 +511,16 @@ class LaundryHubCard extends HTMLElement {
         </div>
         ${countdown ? `<div class="countdown" data-until="${machine.availableAt}">${countdown}</div>` : ""}
         ${machine.program ? `<div class="meta">${this._escape(String(machine.program))}</div>` : ""}
+        ${
+          (machine.alerts || []).length
+            ? `<div class="machine-alerts">${machine.alerts
+                .map(
+                  (alert) =>
+                    `<span class="machine-alert"><ha-icon icon="${this._escape(alert.icon || "mdi:alert")}"></ha-icon>${this._escape(alert.label)}</span>`
+                )
+                .join("")}</div>`
+            : ""
+        }
         <div class="actions">
           <button class="action" data-book="${this._escape(machine.id)}" data-venue="${this._escape(venue.id)}"
             data-entry="${this._escape(venue.entryId || "")}"
@@ -383,6 +559,20 @@ class LaundryHubCard extends HTMLElement {
     this.shadowRoot.querySelectorAll("button[data-cancel]").forEach((button) => {
       button.addEventListener("click", () => this._cancel(button));
     });
+    const showAll = this.shadowRoot.querySelector("button[data-show-all]");
+    if (showAll) {
+      showAll.addEventListener("click", () => this._showAllMachines());
+    }
+  }
+
+  _showAllMachines() {
+    const target = this._config.all_machines_path || "/laundry";
+    try {
+      window.history.pushState(null, "", target);
+      window.dispatchEvent(new Event("location-changed"));
+    } catch (error) {
+      window.location.href = target;
+    }
   }
 
   async _book(button) {
@@ -527,6 +717,17 @@ class LaundryHubCardEditor extends HTMLElement {
         <input id="title" type="text" value="${this._config.title || ""}">
       </div>
       <div class="row">
+        <label for="running">Card mode</label>
+        <select id="running">
+          <option value="all" ${this._config.running_only ? "" : "selected"}>Every machine</option>
+          <option value="running" ${this._config.running_only ? "selected" : ""}>Running now (with an “All machines” link)</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="all-path">“All machines” link target</label>
+        <input id="all-path" type="text" placeholder="/laundry" value="${this._config.all_machines_path || ""}">
+      </div>
+      <div class="row">
         <label for="venue">Laundry room</label>
         <select id="venue">
           <option value="">All rooms</option>
@@ -538,6 +739,22 @@ class LaundryHubCardEditor extends HTMLElement {
             .join("")}
         </select>
       </div>`;
+    this.shadowRoot.querySelector("#running").addEventListener("change", (event) => {
+      const next = { ...this._config };
+      if (event.target.value === "running") {
+        next.running_only = true;
+        next.all_machines_path = this._config.all_machines_path || "/laundry";
+      } else {
+        delete next.running_only;
+      }
+      this._emit(next);
+    });
+    this.shadowRoot.querySelector("#all-path").addEventListener("change", (event) => {
+      const next = { ...this._config };
+      if (event.target.value) next.all_machines_path = event.target.value;
+      else delete next.all_machines_path;
+      this._emit(next);
+    });
     this.shadowRoot.querySelector("#title").addEventListener("change", (event) => {
       this._emit({ ...this._config, title: event.target.value });
     });

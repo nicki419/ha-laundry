@@ -80,6 +80,38 @@ lost:
 3. Edit dashboard → **⋮ → Raw configuration editor**, paste the entry from
    `laundry-tab-view.yaml` into `views:` (replacing the stub view).
 
+## Home screen: running machines first
+
+The Home view opens with a `custom:laundry-hub-card` in `running_only` mode
+(titled "Laundry running now"): only machines that are actually running, a
+`3 running now` / `2 free / 8` summary, and an **All machines** button that
+jumps to the Laundry tab (`all_machines_path: /lovelace/laundry`). The Laundry
+tab itself keeps the full board.
+
+Warnings are split by scope, because they answer different questions:
+
+| Warning | Where it appears | Why |
+|---|---|---|
+| Door left open on a machine | chip **on that machine's tile** | it is that machine's problem; the tile is where you act |
+| Machine fault (`out_of_order`) | the tile's state line | already a per-machine state |
+| Water leak / room door | banner at the top of the card | it is a property of the room, not a machine |
+
+Config for both:
+
+```yaml
+type: custom:laundry-hub-card
+running_only: true                 # home screen summary
+all_machines_path: /lovelace/laundry
+alerts:
+  - entity: binary_sensor.laundry_water_leak
+    label: Water leak
+    icon: mdi:water-alert
+  - entity: sensor.vask_1_door_open_too_long
+    machine: vask_1                # => drawn on Vask 1's tile, not as a banner
+    label: Door open
+    icon: mdi:door-open
+```
+
 ## The machine board shows every machine in the room
 
 Section 1 of the view is `custom:laundry-hub-card`, not a set of hand-written

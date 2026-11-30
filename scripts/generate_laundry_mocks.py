@@ -285,8 +285,20 @@ def _legacy_wash_1_sensors() -> list[dict[str, object]]:
     ]
 
 
+def _control_venue() -> Venue:
+    """Return the venue that owns the helper-driven control machine."""
+    return next(venue for venue in VENUES if any(m.control for m in venue.machines))
+
+
+def _control_machine() -> Machine:
+    """Return the helper-driven control machine."""
+    return next(m for venue in VENUES for m in venue.machines if m.control)
+
+
 def build_package() -> dict[str, object]:
     """Return the package as a plain mapping ready for YAML dumping."""
+    control_venue = _control_venue()
+    control_machine = _control_machine()
     machine_sensors: list[dict[str, object]] = []
     for venue in VENUES:
         machine_sensors.append(_venue_sensor(venue))
@@ -390,6 +402,29 @@ def build_package() -> dict[str, object]:
                             "{{ (now() - states.binary_sensor.laundry_door.last_changed).total_seconds() >= limit * 60 }}"
                             "{% else %}false{% endif %}"
                         ),
+                    }
+                ],
+                # Same warning, attributed to a machine: the card draws this on
+                # Vask 1's tile instead of as a room-wide banner. It carries the
+                # attributes the card uses to bind a warning to a machine.
+                "sensor": [
+                    {
+                        "name": "Vask 1 Door Open Too Long",
+                        "unique_id": "laundry_mock_wash_1_door_open_too_long",
+                        "icon": "mdi:door-open",
+                        "availability": "{{ has_value('binary_sensor.laundry_door') }}",
+                        "attributes": {
+                            "venue_id": control_venue.id,
+                            "venue": control_venue.name,
+                            "provider": "mock",
+                            "provider_name": "Laundry Hub mocks",
+                            "entry_id": f"mock_{control_venue.id}",
+                            "account": "Mock laundromat",
+                            "machine_id": control_machine.machine_id,
+                            "machine_name": control_machine.name,
+                            "kind": control_machine.kind,
+                        },
+                        "state": "{{ 'on' if is_state('binary_sensor.laundry_door_open_too_long', 'on') else 'off' }}",
                     }
                 ],
             },
