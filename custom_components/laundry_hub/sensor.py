@@ -22,6 +22,8 @@ from .coordinator import LaundryHubCoordinator
 from .entity import MachineEntity, VenueEntity
 from .provider import MachineState, ReservationRule, Venue
 
+HISTORY_LIMIT = 30
+
 
 @dataclass(frozen=True, kw_only=True)
 class LaundryMachineSensor(SensorEntityDescription):
@@ -196,10 +198,44 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return venue and account detail."""
-        account = self.coordinator.data.account
-        bookings = self.coordinator.data.reservations_for(self.venue.id)
+        snapshot = self.coordinator.data
+        account = snapshot.account
+        bookings = snapshot.reservations_for(self.venue.id)
+        history: dict[str, Any] = {}
+        if self.entity_description.key == "next_booking":
+            runs = [run for run in snapshot.history if run.venue_id == self.venue.id]
+            visible = runs[:HISTORY_LIMIT]
+            days = {run.at.date().isoformat() for run in visible}
+            history = {
+                "history_prices": any(run.price is not None for run in visible),
+                "history_truncated": len(runs) > HISTORY_LIMIT,
+                "history": [
+                    {
+                        "machine": run.machine,
+                        "machine_id": run.machine_id,
+                        "kind": run.kind.value,
+                        "started": run.started.isoformat() if run.started else None,
+                        "finished": run.finished.isoformat() if run.finished else None,
+                        "duration_min": run.duration_min,
+                        "price": float(run.price) if run.price is not None else None,
+                        "currency": run.currency,
+                        "programme": run.programme,
+                    }
+                    for run in visible
+                ],
+                "history_periods": [
+                    {
+                        "period_label": period.label,
+                        "period_total": float(period.total),
+                        "currency": period.currency,
+                    }
+                    for period in snapshot.history_periods
+                    if period.venue_id == self.venue.id and period.label in days
+                ][:HISTORY_LIMIT],
+            }
         return {
             **self.extra_state_attributes_common,
+            **history,
             "venue_id": self.venue.id,
             "balance": str(account.balance) if account.balance is not None else None,
             "balance_display": account.balance_display(),

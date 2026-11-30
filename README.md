@@ -57,6 +57,32 @@ resources:
     type: module
 ```
 
+### Personal laundry history (e-vaskeri)
+
+Add the **Laundry History** card in the card picker, or add:
+
+```yaml
+type: custom:laundry-history-card-v1
+# Optional when there's only one Laundry Hub history sensor:
+# entity: sensor.my_laundry_next_booking
+# title: Laundry history
+```
+
+The integration automatically injects a content-hashed module URL; don't add
+another Lovelace resource. The card shows up to 30 personal runs for the selected
+laundry, newest month first, with per-run charges and monthly subtotals for the
+rows shown. It never displays the account balance. A charge can have a programme
+and start time without a finish notification; unmatched notifications show
+“Price unavailable” instead of an estimated price. Configure `entity` to the
+room's **Next booking** sensor if you have multiple history sources. A sensor
+with no upcoming bookings still carries history.
+
+The sensor exposes `history` (machine, machine ID, appliance kind, local ISO start
+and finish, duration in minutes, programme, price and currency),
+`history_prices`, `history_truncated`, and `history_periods` (daily statement
+`period_label`, `period_total` and `currency` for represented days). Daily
+statement totals may include adjustments not shown as runs.
+
 ## Provider status — read this before trusting a feature
 
 | Feature | e-vaskeri (Kombine Flex) | Electrolux Vision (RCO) |
@@ -64,15 +90,14 @@ resources:
 | Machine status | ✅ endpoints + envelope confirmed | ✅ confirmed, all fields |
 | Balance | ✅ parsed from the account payload | ✅ confirmed |
 | Bookings (read) | ✅ parsed | ✅ confirmed |
+| Personal history and run prices | ✅ charges from the live account statement | — not available |
 | Book a machine | ❌ not mapped — capability disabled | ✅ group flow, plus calendar pass slots when `start` is given |
 | Cancel a booking | ❌ not mapped — capability disabled | ✅ `DelBookUserBookings` |
 | Notifications | ✅ derived locally from state changes | ✅ derived locally |
 
-Both clients were built by **static analysis only** of the published APKs — no
-accounts, no traffic capture. Where the native code does not contain a request
-flow (Kombine's webview does the booking screens), the provider says so and
-refuses the action instead of guessing. Details and everything still unknown:
-[`docs/reverse-engineering/`](docs/reverse-engineering/).
+The clients were initially mapped from the published APKs; the e-vaskeri
+read path has since been checked against a live account. Details and open
+questions: [`docs/reverse-engineering/`](docs/reverse-engineering/).
 
 ## Entities
 

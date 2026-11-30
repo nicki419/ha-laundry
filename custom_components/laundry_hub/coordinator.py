@@ -248,7 +248,10 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
     @property
     def capabilities(self) -> dict[str, bool]:
         """Return the provider capability flags as a plain dict."""
-        return dataclass_flags(self.provider.capabilities)
+        return {
+            **dataclass_flags(self.provider.capabilities),
+            "history_prices": bool(self.data and self.data.history_prices),
+        }
 
     def machine(self, machine_id: str):
         """Return a machine from the latest snapshot."""

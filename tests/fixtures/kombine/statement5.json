@@ -1,0 +1,53 @@
+{
+  "Receipts": [
+    {
+      "LocationId": 42,
+      "Title": "I går 29.  november 2026",
+      "Description": ["Testvej 1", "DKK"],
+      "Lines": [
+        {"UnitId": 101, "Time": "18:08", "Unit": "Vaskemaskine 1", "Text": "Program 1, Wool, 30°C", "Amount": 1200, "Tag": 0, "Returned": false}
+      ],
+      "LinesTotal": 1200,
+      "PaymentsTotal": 0,
+      "Saldo": -1200,
+      "Currency": "DKK"
+    },
+    {
+      "LocationId": 0,
+      "Title": "Fredag 25.  september 2026",
+      "Description": ["DKK"],
+      "LinesTotal": 0,
+      "Payments": [
+        {"UnitId": 0, "Time": "10:45", "Unit": "", "Text": "Indbetaling", "Amount": 5000, "Tag": 0, "Returned": false}
+      ],
+      "PaymentsTotal": 5000,
+      "Saldo": 0,
+      "Currency": "DKK"
+    },
+    {
+      "LocationId": 42,
+      "Title": "Mandag 14.  september 2026",
+      "Description": ["Testvej 1", "DKK"],
+      "Lines": [
+        {"UnitId": 101, "Time": "14:11", "Unit": "Vaskemaskine 1", "Text": "Program 1, Wool, 30°C", "Amount": 1200, "Tag": 0, "Returned": false},
+        {"UnitId": 103, "Time": "15:02", "Unit": "Tørretumbler 3", "Text": "Program 2, Lav, 40°C, 55 minutter", "Amount": 1100, "Tag": 0, "Returned": false}
+      ],
+      "LinesTotal": 2300,
+      "PaymentsTotal": 0,
+      "Saldo": -2300,
+      "Currency": "DKK"
+    }
+  ],
+  "Rate": 0,
+  "Currency": "DKK",
+  "Cover": "",
+  "Sections": [{"Name": "Saldo", "Title": "Saldo", "Rows": [
+    {"Columns2": {"Cells": ["Nuværende saldo:", "-12,00 DKK"], "Type": 0}},
+    {"Columns2": {"Cells": ["Sidste periode:", "0,00 DKK"], "Type": 0}}
+  ], "Collapsed": false}],
+  "Tick": "0",
+  "ReturnTime": 0,
+  "ServerId": 0,
+  "Session": "fixture-session",
+  "Return": 100
+}

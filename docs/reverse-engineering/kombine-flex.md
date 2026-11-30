@@ -162,6 +162,31 @@ Push registration is the one flow that is genuinely native, and it documents
 Crc = Base64(HMACSHA1(ASCII(appIdentifier + token), UTF8("1805" + tag)))
 ```
 
+### Personal usage and charges (`User/Statement5`)
+
+A GET with the account session returns `Return: 100`, top-level `Currency`,
+`Rate`, `Receipts`, and a `Sections` UI summary. Sanitised capture:
+[`tests/fixtures/kombine/statement5.json`](../../tests/fixtures/kombine/statement5.json).
+
+- A receipt is a daily/location group. `LocationId` matches the live board's
+  location, `Title` contains a Danish date with an explicit year, and `Lines`
+  holds the transactions. `LinesTotal` is the day's net charge total. Do not
+  use `Payments`, `PaymentsTotal`, `Saldo` or the balance section as run charges.
+- A line is `{UnitId, Time, Unit, Text, Amount, Tag, Returned}`. `Unit` is the
+  machine name, `Time` is a local wall-clock charge time, `Text` is the
+  programme (some dryer programmes include selected minutes), and `Amount`
+  is in minor units (`1200` = `12.00 DKK`). Some lines are negative adjustments;
+  keep the vendor's net daily total but don't count those as runs.
+- There is no finish timestamp or shared run ID in a statement line. Use the
+  completion notification from `User/Messages1` only when a preceding charge can
+  be matched by venue, machine and time. Otherwise display the charge time and
+  any programme duration without fabricating a finish. Notifications without a
+  corresponding charge are unpriced.
+- `User/Receipt3` and `User/Receipt4` are advertised with a `url` parameter;
+  account-session requests alone returned `224` and `208`, respectively.
+  `User/Orders1` returned `110`. `Location/Prices1` returned the tariff UI, not
+  transaction prices. The statement is the source of personal charges.
+
 ## Initial APK-only findings
 
 The native APK identified endpoint names and the shared envelope but did not

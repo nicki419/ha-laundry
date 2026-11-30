@@ -152,6 +152,40 @@ async def test_refresh_service(hass: HomeAssistant, provider: FakeProvider) -> N
     assert calls >= 1
 
 
+async def test_next_booking_sensor_publishes_bounded_personal_history(hass: HomeAssistant) -> None:
+    """Price and daily period remain available without an upcoming booking."""
+    statement = load_json("kombine/statement5.json")
+    statement["Receipts"][0]["Lines"] *= 31
+    provider = KombineFlexProvider(
+        {"session": "fixture-session"},
+        session=kombine_session(**{"User/Statement5": statement}),
+    )
+    entry = _entry(**{CONF_VENUES: ["testvej_1"]})
+    entry.add_to_hass(hass)
+    with patch(INIT_MODULE, return_value=provider):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    state = hass.states.get(_entity_id(hass, entry, "testvej_1_next_booking"))
+    assert state is not None and state.state == "unknown"
+    attrs = state.attributes
+    assert attrs["history_prices"] and attrs["history_truncated"]
+    assert len(attrs["history"]) == 30
+    assert next(run for run in attrs["history"] if run["price"] is not None) == {
+        "machine": "Vaskemaskine 1",
+        "machine_id": "tok-wash-1",
+        "kind": "washer",
+        "started": "2026-11-29T18:08:00+01:00",
+        "finished": None,
+        "duration_min": None,
+        "price": 12.0,
+        "currency": "DKK",
+        "programme": "Program 1, Wool, 30°C",
+    }
+    assert attrs["history_periods"] == [
+        {"period_label": "2026-11-29", "period_total": 12.0, "currency": "DKK"},
+    ]
+
+
 async def test_book_service_returns_reservation(
     hass: HomeAssistant, provider: FakeProvider
 ) -> None:

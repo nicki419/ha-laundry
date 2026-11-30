@@ -81,6 +81,7 @@ def kombine_session(**overrides):
             "Location/Live5": load_json("kombine/live5.json"),
             "User/Bookings5": load_json("kombine/bookings5.json"),
             "User/Messages1": load_json("kombine/messages1.json"),
+            "User/Statement5": {"Return": 103},
             "Location/Calendar4": load_json("kombine/calendar4.json"),
         }
     )

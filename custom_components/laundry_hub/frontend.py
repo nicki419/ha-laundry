@@ -23,6 +23,7 @@ CARD_PATH = f"/{DOMAIN}/card/{CARD_FILENAME}"
 CARDS: tuple[tuple[str, bool], ...] = (
     ("laundry-hub-card.js", True),
     ("laundry-reservations-card.js", True),
+    ("laundry-history-card.js", True),
 )
 
 

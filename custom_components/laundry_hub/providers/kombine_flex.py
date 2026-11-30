@@ -27,12 +27,15 @@ from asyncio import sleep
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, ClassVar
 from urllib.parse import quote, urlencode, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..provider.base import (
     Account,
+    HistoryItem,
+    HistoryPeriod,
     LaundryAuthError,
     LaundryBookingError,
     LaundryConnectionError,
@@ -422,15 +425,18 @@ class KombineFlexProvider(LaundryProvider):
         bookings = await self._get("User/Bookings5")
         messages = await self._get("User/Messages1")
         calendar = await self._get("Location/Calendar4")
+        try:
+            statement = await self._get("User/Statement5")
+        except (LaundryAuthError, LaundryConnectionError, LaundryNotFoundError) as err:
+            _LOGGER.debug("History statement unavailable: %s", err)
+            statement = {}
 
         account = self._parse_account_summary(home)
         venues, machines = self._parse_live_board(live)
+        events = self._parse_messages(messages)
+        history, periods = self._parse_history(statement, events, venues, machines)
         rules = self._parse_booking_rules(bookings, venues, machines, calendar=calendar)
-        machines = _with_history(
-            machines,
-            self._parse_messages(messages),
-            self._parse_calendar_slots(calendar),
-        )
+        machines = _with_history(machines, events, self._parse_calendar_slots(calendar))
         machines = _mark_from_slots(machines)
         reservations = tuple(self._own_bookings(bookings, venues, machines, now))
         bookable_venues = {rule.venue_id for rule in rules if rule.enabled and rule.machine_ids}
@@ -464,6 +470,8 @@ class KombineFlexProvider(LaundryProvider):
             machines=tuple(machines),
             reservations=reservations,
             reservation_rules=tuple(rules),
+            history=history,
+            history_periods=periods,
             server_time=None,
         )
 
@@ -852,13 +860,157 @@ class KombineFlexProvider(LaundryProvider):
                 match = pattern.search(text)
                 if not match:
                     continue
+                location = re.search(r"^,\s*(.+?)\s+er færdig", text[match.end() :])
                 for name in _machine_names(match.group(1), match.group(2)):
                     events.setdefault(name, []).append(
-                        {"at": when.isoformat(), "kind": "finished", "label": f"{name} finished"}
+                        {
+                            "at": when.isoformat(),
+                            "kind": "finished",
+                            "label": f"{name} finished",
+                            "venue_id": slugify(location[1]) if location else None,
+                        }
                     )
         for entries in events.values():
             entries.sort(key=lambda item: item["at"], reverse=True)
         return events
+
+    def _parse_history(
+        self,
+        statement: Mapping[str, Any],
+        events: Mapping[str, list[dict[str, Any]]],
+        venues: Sequence[Venue],
+        machines: Sequence[Machine],
+    ) -> tuple[tuple[HistoryItem, ...], tuple[HistoryPeriod, ...]]:
+        """Read charged runs and daily totals, then add unambiguous finishes."""
+        locations = {
+            venue.extra.get("location_id"): venue.id
+            for venue in venues
+            if venue.extra.get("location_id") is not None
+        }
+        machine_by_room = {(machine.venue_id, machine.name): machine for machine in machines}
+        runs: list[HistoryItem] = []
+        periods: list[HistoryPeriod] = []
+        for receipt in coerce_iterable(statement.get("Receipts")):
+            if not isinstance(receipt, Mapping):
+                continue
+            day = _parse_statement_day(str(receipt.get("Title") or ""))
+            if day is None:
+                continue
+            lines = receipt.get("Lines")
+            if not isinstance(lines, list) or not lines:
+                continue  # Payments are not runs or charge periods.
+            location = receipt.get("LocationId")
+            venue_id = locations.get(location) if isinstance(location, int) else None
+            raw_currency = receipt.get("Currency") or statement.get("Currency")
+            currency = (
+                raw_currency
+                if isinstance(raw_currency, str) and re.fullmatch(r"[A-Z]{3}", raw_currency)
+                else None
+            )
+            total = _statement_amount(receipt.get("LinesTotal"))
+            if total is not None and currency:
+                periods.append(HistoryPeriod(venue_id, day.isoformat(), total, currency))
+            for line in lines:
+                if not isinstance(line, Mapping) or line.get("Returned") is True:
+                    continue
+                name = str(line.get("Unit") or "").strip()
+                clock = re.fullmatch(r"(\d{1,2}):(\d{2})", str(line.get("Time") or ""))
+                if not name or clock is None:
+                    continue
+                try:
+                    started = datetime(
+                        day.year, day.month, day.day, *map(int, clock.groups()), tzinfo=self._tz
+                    )
+                except ValueError:
+                    continue
+                price = _statement_amount(line.get("Amount")) if currency else None
+                if price is not None and price < 0:
+                    continue  # Refunds/adjustments are not runs.
+                programme = str(line.get("Text") or "").strip() or None
+                duration = re.search(r"\b(\d+)\s*minutter?\b", programme or "")
+                machine = machine_by_room.get((venue_id, name)) if venue_id else None
+                runs.append(
+                    HistoryItem(
+                        machine=name,
+                        venue_id=venue_id,
+                        kind=self._map_kind(name),
+                        machine_id=machine.id if machine else None,
+                        started=started,
+                        programme=programme,
+                        duration_min=int(duration[1]) if duration else None,
+                        price=price,
+                        currency=currency,
+                    )
+                )
+        runs = self._merge_history_finishes(runs, events, machines)
+        return (
+            tuple(sorted(runs, key=lambda run: run.at.astimezone(UTC), reverse=True)),
+            tuple(sorted(periods, key=lambda period: period.label, reverse=True)),
+        )
+
+    def _merge_history_finishes(
+        self,
+        runs: list[HistoryItem],
+        events: Mapping[str, list[dict[str, Any]]],
+        machines: Sequence[Machine],
+    ) -> list[HistoryItem]:
+        """Pair notices with the preceding charge, without inventing end times."""
+        charges: dict[tuple[str | None, str], list[tuple[datetime, int]]] = {}
+        for index, run in enumerate(runs):
+            charges.setdefault((run.venue_id, run.machine), []).append(
+                (run.at.astimezone(UTC), index)
+            )
+        for name, entries in events.items():
+            by_charge: dict[int, list[tuple[datetime, int]]] = {}
+            seen: set[tuple[str, datetime]] = set()
+            for entry in entries:
+                matching = [
+                    m
+                    for m in machines
+                    if m.name == name
+                    and (not entry.get("venue_id") or m.venue_id == entry["venue_id"])
+                ]
+                if len(matching) != 1:
+                    continue
+                machine = matching[0]
+                finished = datetime.fromisoformat(entry["at"])
+                key = (machine.venue_id, finished)
+                if key in seen:
+                    continue
+                seen.add(key)
+                preceding = [
+                    (at, index)
+                    for at, index in charges.get((machine.venue_id, name), [])
+                    if timedelta(0) <= finished - at <= timedelta(hours=3)
+                ]
+                if not preceding:
+                    runs.append(
+                        HistoryItem(
+                            machine=name,
+                            machine_id=machine.id,
+                            venue_id=machine.venue_id,
+                            kind=machine.kind,
+                            finished=finished.astimezone(self._tz),
+                        )
+                    )
+                    continue
+                latest = max(at for at, _ in preceding)
+                candidates = [index for at, index in preceding if at == latest]
+                if len(candidates) == 1:
+                    minutes = int((finished - latest).total_seconds() / 60)
+                    # A charge immediately before a finish may be a top-up or
+                    # another cycle. Do not label it as a one-minute run.
+                    if minutes >= 5:
+                        by_charge.setdefault(candidates[0], []).append((finished, minutes))
+            for index, candidates in by_charge.items():
+                if len(candidates) == 1:
+                    finished, minutes = candidates[0]
+                    runs[index] = replace(
+                        runs[index],
+                        finished=finished.astimezone(self._tz),
+                        duration_min=minutes,
+                    )
+        return runs
 
     def _parse_calendar_slots(self, calendar: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
         """Return booked/free slots per machine from ``Location/Calendar4``.
@@ -1178,6 +1330,24 @@ _MONTHS: dict[str, int] = {
 }
 
 
+def _parse_statement_day(text: str) -> date | None:
+    """Parse a statement heading containing an explicit Danish calendar date."""
+    match = re.search(r"(\d{1,2})\.\s*([a-zæøå]+)\s+(\d{4})\s*$", text.lower())
+    if not match or match[2] not in _MONTHS:
+        return None
+    try:
+        return date(int(match[3]), _MONTHS[match[2]], int(match[1]))
+    except ValueError:
+        return None
+
+
+def _statement_amount(value: Any) -> Decimal | None:
+    """Statement5 amounts are integer minor units (1200 is DKK 12.00)."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return Decimal(value).scaleb(-2)
+
+
 def _parse_danish_stamp(text: str, tz: ZoneInfo | None = None) -> datetime | None:
     """Parse a notification title such as "i går, 29.  november kl. 18:54"."""
     if not text:
@@ -1235,7 +1405,10 @@ def _with_history(
         ][:12]
         extra = dict(machine.extra)
         if events.get(machine.name):
-            extra["history"] = events[machine.name][:8]
+            extra["history"] = [
+                {key: event[key] for key in ("at", "kind", "label")}
+                for event in events[machine.name][:8]
+            ]
         if upcoming:
             extra["slots"] = upcoming
         enriched.append(replace(machine, extra=extra) if extra != machine.extra else machine)

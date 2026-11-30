@@ -171,6 +171,39 @@ class Account:
 
 
 @dataclass(frozen=True, slots=True)
+class HistoryItem:
+    """An account's run, evidenced by a charge, finish notification, or both."""
+
+    machine: str
+    venue_id: str | None
+    kind: MachineKind
+    machine_id: str | None = None
+    started: datetime | None = None
+    finished: datetime | None = None
+    duration_min: int | None = None
+    price: Decimal | None = None
+    currency: str | None = None
+    programme: str | None = None
+
+    @property
+    def at(self) -> datetime:
+        """Group a charge by its local statement date, or a notice by its date."""
+        if (at := self.started or self.finished) is None:
+            raise ValueError("History item has no timestamp")
+        return at
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryPeriod:
+    """Provider-reported charge total for a statement period (not a balance)."""
+
+    venue_id: str | None
+    label: str
+    total: Decimal
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
 class Snapshot:
     """One immutable read of the provider account."""
 
@@ -182,6 +215,13 @@ class Snapshot:
     reservations: tuple[Reservation, ...] = ()
     reservation_rules: tuple[ReservationRule, ...] = ()
     server_time: datetime | None = None
+    history: tuple[HistoryItem, ...] = ()
+    history_periods: tuple[HistoryPeriod, ...] = ()
+
+    @property
+    def history_prices(self) -> bool:
+        """Whether this account snapshot actually contains per-run prices."""
+        return any(run.price is not None for run in self.history)
 
     def machines_for(self, venue_id: str) -> tuple[Machine, ...]:
         """Return the machines belonging to one venue."""
