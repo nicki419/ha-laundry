@@ -534,8 +534,9 @@ test("clicking a machine shows its programme, schedule and history", () => {
   card._toggleDetail("room:m1");
   const html = card.shadowRoot.innerHTML;
   assert.ok(html.includes('class="modal"'), "the dialog opens");
-  assert.ok(html.includes("modal-backdrop"), "with a backdrop");
-  assert.ok(html.includes("data-close-detail"), "and a close control");
+  assert.ok(html.includes("<dialog"), "as a modal dialog in the top layer");
+  assert.ok(html.includes('class="machine-dialog"'), "the dialog carries its class");
+  assert.ok(html.includes("data-close-detail"), "with a close control");
   assert.ok(html.includes("Kulørt"), "programme is in the panel");
   assert.ok(html.includes("60 °C"), "temperature is in the panel");
   assert.ok(html.includes("Booked or free"), "schedule heading");
