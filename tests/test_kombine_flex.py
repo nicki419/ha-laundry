@@ -10,13 +10,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from support import FakeSession, kombine_session, load_json
+from freezegun import freeze_time
+from support import FakeResponse, FakeSession, kombine_session, load_json
 
 from custom_components.laundry_hub.provider import (
     LaundryAuthError,
-    LaundryCapabilityError,
+    LaundryBookingError,
+    LaundryNotFoundError,
     Machine,
     MachineKind,
     MachineState,
@@ -158,13 +161,165 @@ async def test_snapshot_before_login_is_refused() -> None:
         await provider.async_fetch_snapshot()
 
 
-async def test_booking_is_declared_unsupported() -> None:
-    """The calendar booking flow is not exercised yet and says so."""
+@pytest.mark.parametrize("confirmed", [True, False])
+@freeze_time("2026-11-30")
+async def test_booking_selects_the_machine_token_and_returns_the_vendor_turn(
+    confirmed: bool,
+) -> None:
+    """A group turn selects one machine, not the whole category."""
+    session = kombine_session(**{"Location/Calendar5": load_json("kombine/calendar5.json")})
+    get = session.get
+
+    async def route(url, **kwargs):
+        query = parse_qs(urlsplit(url).query)
+        if "/User/BookingMore4/" in url:
+            token = query["session"][0]
+            assert token in ("turn-token", "book-token-2")
+            fixture = "booked" if token == "book-token-2" and confirmed else "choices"
+            session.responses["User/BookingMore4"] = load_json(f"kombine/booking_more4_{fixture}.json")
+        if "/Location/Calendar5/" in url:
+            assert query["date"] == ["2026-12-07"]
+            assert query["days"] == ["1"]
+            assert query["calendarid"] == ["1"]
+        return await get(url, **kwargs)
+
+    provider = KombineFlexProvider(CONFIG, session=session)
+    session.get = route
+    await provider.async_connect()
+    pending = provider.async_book(
+        "tok-wash-2", venue_id="testvej_1", start=_BOOKING_START, duration=timedelta(hours=3)
+    )
+    if not confirmed:
+        with pytest.raises(LaundryBookingError, match="not confirmed"):
+            await pending
+        return
+    reservation = await pending
+    assert provider.capabilities.booking
+    assert reservation.machine_id == "tok-wash-2"
+    assert reservation.machine_name == "Vaskemaskine 2"
+    assert reservation.venue_id == "testvej_1"
+    assert reservation.start == _BOOKING_START
+    assert reservation.end == _BOOKING_START + timedelta(hours=2)
+    assert reservation.can_cancel
+    assert provider.session_id == "user-session-1"
+
+
+_BOOKING_START = datetime(2026, 12, 7, 6, tzinfo=UTC)
+_RESERVATION_ID = "testvej_1:tok-wash-2:2026-12-07T06:00:00+00:00"
+
+
+@freeze_time("2026-11-30")
+async def test_single_unit_turn_reuses_calendar_path_with_action_token() -> None:
+    booked = load_json("kombine/calendar5_booked.json")
+    page = load_json("kombine/calendar5_booked.json")
+    page["Return"] = 100
+    calendar = page["Sections"][0]["Rows"][0]["Calendar"]
+    calendar["CalendarId"] = 1
+    calendar["Units"] = [{"UnitId": 2, "Text": "Vaskemaskine 2"}]
+    turn = calendar["Days"][0]["Turns"][0]
+    turn.update(Type=0, Occupied=[0], Session=["single-unit-token"], Pct=0)
+    session = kombine_session(**{"Location/Calendar5": page})
+    get = session.get
+
+    async def route(url, **kwargs):
+        if "/Location/Calendar5/" in url:
+            query = parse_qs(urlsplit(url).query)
+            if query["session"] == ["single-unit-token"]:
+                assert query["date"] == ["2026-12-07"]
+                assert query["calendarid"] == ["1"]
+                session.responses["Location/Calendar5"] = booked
+        return await get(url, **kwargs)
+
+    session.get = route
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    reservation = await provider.async_book("tok-wash-2", start=_BOOKING_START)
+    assert reservation.id == _RESERVATION_ID
+    assert _operations(session)[-2:] == ["Calendar5", "Calendar5"]
+
+
+@freeze_time("2026-11-30")
+async def test_closed_turn_does_not_send_an_action_request() -> None:
+    calendar = load_json("kombine/calendar5.json")
+    calendar["Sections"][0]["Rows"][0]["Calendar"]["Days"][0]["Turns"][0]["Type"] = 3
+    session = kombine_session(**{"Location/Calendar5": calendar})
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    with pytest.raises(LaundryBookingError, match="available"):
+        await provider.async_book("tok-wash-2", start=_BOOKING_START)
+    assert _operations(session)[-1] == "Calendar5"
+
+
+@freeze_time("2026-11-30")
+async def test_cancellation_resolves_a_fresh_account_action_token() -> None:
+    session = kombine_session(**{
+        "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
+        "User/Bookings4": load_json("kombine/bookings4_cancelled.json"),
+    })
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    await provider.async_cancel(_RESERVATION_ID, venue_id="testvej_1")
+    assert provider.capabilities.cancellation
+    assert _operations(session)[-1] == "Bookings4"
+    assert parse_qs(urlsplit(session.calls[-1]["url"]).query)["session"] == ["cancel-token"]
+    assert provider.session_id == "user-session-1"
+    with pytest.raises(LaundryNotFoundError):
+        await provider.async_cancel(_RESERVATION_ID, venue_id="other_venue")
+    assert _operations(session).count("Bookings4") == 1
+
+
+@freeze_time("2026-11-30")
+async def test_cancellation_recovers_when_the_account_read_has_an_empty_body(monkeypatch) -> None:
+    async def no_sleep(_seconds):
+        pass
+
+    monkeypatch.setattr("custom_components.laundry_hub.providers.kombine_flex.sleep", no_sleep)
+    session = kombine_session(**{
+        "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
+        "User/Bookings4": load_json("kombine/bookings4_cancelled.json"),
+    })
+    get = session.get
+    empty = True
+
+    async def route(url, **kwargs):
+        nonlocal empty
+        if "/User/Bookings5/" in url and empty:
+            empty = False
+            return FakeResponse("")
+        return await get(url, **kwargs)
+
+    session.get = route
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    await provider.async_cancel(_RESERVATION_ID)
+    assert _operations(session)[-2:] == ["Bookings5", "Bookings4"]
+
+
+@freeze_time("2026-11-30")
+async def test_snapshot_lists_own_bookings_without_exposing_action_tokens() -> None:
+    session = kombine_session(**{
+        "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
+    })
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+    assert provider.capabilities.reservations_included_in_snapshot
+    reservation, = snapshot.reservations
+    assert reservation.id == _RESERVATION_ID
+    assert reservation.start == _BOOKING_START
+    assert reservation.end == _BOOKING_START + timedelta(hours=2)
+    assert "cancel-token" not in repr(reservation)
+
+
+
+async def test_summary_row_without_a_calendar_is_not_a_quota() -> None:
+    """Bookings5 adds a "Ny reservation" row that carries no CalendarId."""
     provider = _provider()
     await provider.async_connect()
-    assert provider.capabilities.booking is False
-    with pytest.raises(LaundryCapabilityError):
-        await provider.async_book("tok-wash-1")
+    snapshot = await provider.async_fetch_snapshot()
+    labels = [rule.label for rule in snapshot.reservation_rules]
+    assert labels == ["Vaskemaskine 2 - 6", "Vaskemaskine 7"], labels
+    assert all(rule.extra.get("calendar_id") is not None for rule in snapshot.reservation_rules)
 
 
 async def test_reservation_quotas_are_per_category() -> None:

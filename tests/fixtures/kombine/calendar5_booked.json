@@ -1,0 +1,60 @@
+{
+  "Sections": [
+    {
+      "Name": "cal0",
+      "Title": "Testvej 1",
+      "Description": [
+        "Vaskemaskine 7"
+      ],
+      "Rows": [
+        {
+          "Calendar": {
+            "Date": "2026-12-07T00:00:00.000",
+            "Today": -7,
+            "Scale": 50,
+            "Layout": 87,
+            "Start": 420,
+            "Duration": 870,
+            "Now": 1071,
+            "Individual": false,
+            "Remaning": 1,
+            "From": "2026-11-30T00:00:00.000",
+            "To": "2028-01-04T00:00:00.000",
+            "Disabled": false,
+            "CalendarId": 2,
+            "Units": [
+              {
+                "UnitId": 7,
+                "Text": "Vaskemaskine 7"
+              }
+            ],
+            "Days": [
+              {
+                "Date": "2026-12-07T00:00:00.000",
+                "DayName": "Mandag",
+                "Day": 7,
+                "Month": "december",
+                "Turns": [
+                  {
+                    "Duration": 120,
+                    "Crop": 0,
+                    "Type": 7,
+                    "Session": "turn-token",
+                    "Occupied": [
+                      7
+                    ],
+                    "Pct": 100,
+                    "Green": 222
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "Collapsed": false
+    }
+  ],
+  "Session": "response-session",
+  "Return": 106
+}

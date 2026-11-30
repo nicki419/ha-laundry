@@ -6,29 +6,15 @@ and a scanner, and hands the web session back to the shell. The transport itself
 is a signed-URL REST-ish API documented in the web bundle that ships with the
 app. Every call looks like::
 
-    GET https://back-nortec.datpro2.dk/User/Login3/?App=TUK&session=…&username=…
-        &password=…&language=da-DK&guid=…&tick=1750000000000&native=0&.json
+    GET https://back-nortec.datpro2.dk/Location/Calendar5/?App=TUK&session=…
+        &date=2026-12-07&days=1&calendarid=1&domain=e-vaskeri.dk
+        &tick=1750000000000&native=0&.json
 
-and answers with the shared envelope
-``{"ReturnTime":…, "ServerId":…, "Session":…, "Return":100, …payload}`` where
-``Return`` is a numeric enum: ``100`` ok, ``101`` ok-more, ``103`` ok-no-data,
-``207`` session expired, ``208`` session error, ``202`` user not found,
-``244`` wrong password, ``247`` not a username.
-
-Endpoints used here (all confirmed from the shipped bundle):
-
-* ``User/Login3``     -- session handshake (username/password, ``guid`` device id)
-* ``Location/Live4``  -- live machine board for the user's location
-* ``User/Bookings3``  -- the user's bookings and account summary
-* ``User/BookingMore3`` -- older bookings beyond the first page
-* ``User/Statement5`` -- account statement / balance history
-
-Response payload field names are *not* in the native binaries (the web app binds
-them client-side), so payload decoding here is deliberately schema-adaptive:
-the parser accepts the documented Kombine PascalCase keys and normalises whatever
-it finds into the integration's own model. See
-``docs/reverse-engineering/kombine-flex.md`` for what is confirmed and what needs
-a live account to pin down.
+The shared JSON envelope carries a ``Return`` code; ``100`` is an ordinary
+successful read, ``106`` is a booking confirmation, and ``104`` is a cancellation
+confirmation. The web app sends action tokens in the same query parameter as the
+account session. See ``docs/reverse-engineering/kombine-flex.md`` for the login,
+UI-tree payloads, and both confirmed booking flows.
 """
 
 from __future__ import annotations
@@ -37,9 +23,10 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping, Sequence
+from asyncio import sleep
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, ClassVar
 from urllib.parse import quote, urlencode, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -48,7 +35,6 @@ from ..provider.base import (
     Account,
     LaundryAuthError,
     LaundryBookingError,
-    LaundryCapabilityError,
     LaundryConnectionError,
     LaundryNotFoundError,
     LaundryProvider,
@@ -75,6 +61,8 @@ DEFAULT_APP = "TUK"
 RETURN_OK = 100
 RETURN_OK_MORE = 101
 RETURN_OK_NO_DATA = 103
+RETURN_CANCELLED = 104
+RETURN_BOOKED = 106
 RETURN_MAP: dict[int, str] = {
     100: "ok",
     101: "ok (more data)",
@@ -188,11 +176,9 @@ class KombineFlexProvider(LaundryProvider):
     capabilities: ClassVar[ProviderCapabilities] = ProviderCapabilities(
         live_status=True,
         balance=True,
-        # Booking is a calendar flow (Location/Calendar4|5 -> reservation) that has
-        # not been exercised yet; the category list is read but nothing is booked.
-        booking=False,
-        cancellation=False,
-        reservations_included_in_snapshot=False,
+        booking=True,
+        cancellation=True,
+        reservations_included_in_snapshot=True,
         statement=True,
         machine_programs=True,
     )
@@ -298,33 +284,57 @@ class KombineFlexProvider(LaundryProvider):
         return f"{self._base_url}{path}?{urlencode(query)}&.json"
 
     async def _get(
-        self, endpoint: str, *, session: str | None = None, **params: Any
+        self,
+        endpoint: str,
+        *,
+        session: str | None = None,
+        action_result: int | None = None,
+        **params: Any,
     ) -> dict[str, Any]:
-        """GET one API endpoint and return its JSON envelope."""
+        """GET an API envelope, optionally requiring a specific mutation result."""
         if self.session is None:
             raise LaundryConnectionError("No HTTP session available")
-        url = self.build_url(endpoint, session=session, **params)
         headers = {
             "Accept": "application/json, text/javascript, */*; q=0.01",
             "X-Requested-With": "XMLHttpRequest",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
+            # Reused connections produced empty HTTP 200 replies in live testing.
+            "Connection": "close",
             "User-Agent": "LaundryHub/0.1 (+Home Assistant)",
         }
-        try:
-            response = await self.session.get(url, headers=headers)
-        except Exception as err:
-            raise LaundryConnectionError(f"Cannot reach {urlparse(url).netloc}: {err}") from err
-        status = getattr(response, "status", 200)
-        text = await response.text()
-        if status >= 400:
-            raise LaundryConnectionError(f"{endpoint} failed with HTTP {status}")
+        # The live server occasionally returns an empty HTTP 200 on account reads.
+        # Retry those once; never replay a request carrying an action session.
+        text = ""
+        for attempt in range(2):
+            url = self.build_url(endpoint, session=session, **params)
+            try:
+                response = await self.session.get(url, headers=headers)
+                status = getattr(response, "status", 200)
+                text = await response.text() if status < 400 else ""
+            except Exception as err:
+                # Client exceptions can include the URL, which contains credentials.
+                raise LaundryConnectionError(
+                    f"{endpoint}: cannot reach {urlparse(url).netloc} ({type(err).__name__})"
+                ) from None
+            if status >= 400:
+                raise LaundryConnectionError(f"{endpoint} failed with HTTP {status}")
+            if text.strip() or attempt or session is not None or action_result is not None:
+                break
+            await sleep(1)
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as err:
-            raise LaundryConnectionError(f"{endpoint} returned invalid JSON: {err}") from err
+            raise LaundryConnectionError(f"{endpoint} returned invalid JSON: {err}") from None
         if not isinstance(payload, dict):
             raise LaundryConnectionError(f"{endpoint} returned an unexpected payload")
+        if action_result is not None:
+            code = str(payload.get("Return", payload.get("return", "")))
+            if code == str(action_result):
+                return payload
+            # A generic OK also comes back if a token only opened a page.
+            self._check_return(payload, endpoint)
+            raise LaundryBookingError(f"{endpoint}: the reservation change was not confirmed")
         self._check_return(payload, endpoint)
         return payload
 
@@ -393,7 +403,7 @@ class KombineFlexProvider(LaundryProvider):
         if not session:
             raise LaundryAuthError("Login succeeded but no session id was returned")
         self._session_id = str(session)
-        _LOGGER.debug("Logged in to %s (%s) as %s", self._base_url, self._domain, self._username)
+        _LOGGER.debug("Logged in to %s (%s)", self._base_url, self._domain)
 
     async def async_fetch_snapshot(self) -> Snapshot:
         """Read the user overview and the live board.
@@ -422,7 +432,21 @@ class KombineFlexProvider(LaundryProvider):
             self._parse_calendar_slots(calendar),
         )
         machines = _mark_from_slots(machines)
-        machines = _mark_my_runs(machines, ())
+        reservations = [
+            reservation for reservation, _ in self._own_bookings(bookings, venues, machines, now)
+        ]
+        bookable_venues = {rule.venue_id for rule in rules if rule.enabled and rule.machine_ids}
+        bookable_machines = {
+            (rule.venue_id, machine_id)
+            for rule in rules if rule.enabled
+            for machine_id in rule.machine_ids
+        }
+        venues = [replace(venue, bookable=venue.id in bookable_venues) for venue in venues]
+        machines = [
+            replace(machine, bookable=(machine.venue_id, machine.id) in bookable_machines)
+            for machine in machines
+        ]
+        machines = _mark_my_runs(machines, reservations)
 
         if not venues:
             venues = [
@@ -439,10 +463,175 @@ class KombineFlexProvider(LaundryProvider):
             account=account,
             venues=tuple(venues),
             machines=tuple(machines),
-            reservations=(),
+            reservations=tuple(reservations),
             reservation_rules=tuple(rules),
             server_time=None,
         )
+
+    # -- operations -------------------------------------------------------
+    async def async_book(
+        self,
+        machine_id: str,
+        *,
+        venue_id: str | None = None,
+        start: datetime | None = None,
+        duration: timedelta | None = None,
+    ) -> Reservation:
+        """Book an exact calendar turn (or the next free one within seven days).
+
+        The vendor sets the turn length; the generic service's duration does not
+        change it. Action sessions never replace the regular account session.
+        """
+        if not self._session_id:
+            raise LaundryAuthError("Not logged in")
+        now = datetime.now(UTC)
+        requested = as_utc(start)
+        if requested is not None and requested < now:
+            raise LaundryBookingError("The requested turn has already started")
+        venues, machines = self._parse_live_board(await self._get("Location/Live5"))
+        candidates = [
+            machine for machine in machines
+            if machine.id == machine_id and (venue_id is None or machine.venue_id == venue_id)
+        ]
+        if len(candidates) != 1:
+            raise LaundryNotFoundError("No unique e-vaskeri machine matches the request")
+        machine = candidates[0]
+        (venue,) = [venue for venue in venues if venue.id == machine.venue_id]
+        bookings = await self._get("User/Bookings5")
+        rules = [
+            rule for rule in self._parse_booking_rules(bookings, venues, machines)
+            if rule.venue_id == machine.venue_id and machine.id in rule.machine_ids
+        ]
+        if len(rules) != 1 or rules[0].extra.get("calendar_id") is None:
+            raise LaundryBookingError("No unique booking calendar is available for this machine")
+        rule = rules[0]
+        if not rule.enabled or rule.exhausted:
+            raise LaundryBookingError("No reservations are available for this category")
+        params = {
+            "date": (requested or now).astimezone(self._tz).date().isoformat(),
+            "days": 1 if requested is not None else 7,
+            "calendarid": rule.extra["calendar_id"],
+        }
+        page = await self._get("Location/Calendar5", **params)
+        for section, calendar in _ui_rows(page, "Calendar"):
+            if (
+                str(calendar.get("CalendarId")) != str(params["calendarid"])
+                or (section.get("Title") and section["Title"] != venue.name)
+                or calendar.get("Disabled")
+            ):
+                continue
+            units = list(_ui_objects(calendar.get("Units")))
+            positions = [i for i, unit in enumerate(units) if unit.get("Text") == machine.name]
+            if len(positions) != 1:
+                continue
+            position = positions[0]
+            for day in _ui_objects(calendar.get("Days")):
+                for turn, turn_start, turn_end in self._calendar_turns(calendar, day, day.get("Date")):
+                    if turn_start < now or (requested is not None and turn_start != requested):
+                        continue
+                    occupied = list(coerce_iterable(turn.get("Occupied")))
+                    if position >= len(occupied) or occupied[position] != 0:
+                        continue
+                    token = _action_session(turn.get("Session"))
+                    if token is None:
+                        continue
+                    if turn.get("Type") == 6:
+                        choices = await self._get("User/BookingMore4", session=token)
+                        matches = [
+                            book for _, book in _ui_rows(choices, "Book")
+                            if tuple(coerce_iterable(book.get("Infos")))[:1] == (machine.name,)
+                            and str(book.get("CalendarId")) == str(params["calendarid"])
+                            and book.get("Occupied") == 0
+                        ]
+                        token = _action_session(matches[0].get("Session")) if len(matches) == 1 else None
+                        if token is None:
+                            continue
+                        await self._get(
+                            "User/BookingMore4", session=token, action_result=RETURN_BOOKED
+                        )
+                    elif turn.get("Type") == 0 and len(units) == 1:
+                        await self._get(
+                            "Location/Calendar5", session=token, action_result=RETURN_BOOKED, **params
+                        )
+                    else:
+                        continue
+                    return _make_reservation(machine, turn_start, turn_end, now)
+        raise LaundryBookingError("No matching turn is available for this machine")
+
+    async def async_cancel(self, reservation_id: str, *, venue_id: str | None = None) -> None:
+        """Resolve a stable reservation ID to a fresh vendor cancellation token."""
+        if not self._session_id:
+            raise LaundryAuthError("Not logged in")
+        venues, machines = self._parse_live_board(await self._get("Location/Live5"))
+        bookings = await self._get("User/Bookings5")
+        actions = [
+            token
+            for reservation, token in self._own_bookings(bookings, venues, machines, datetime.now(UTC))
+            if reservation.id == reservation_id
+            and (venue_id is None or reservation.venue_id == venue_id)
+        ]
+        if len(actions) != 1 or actions[0] is None:
+            raise LaundryNotFoundError("No matching cancellable e-vaskeri reservation")
+        await self._get("User/Bookings4", session=actions[0], action_result=RETURN_CANCELLED)
+
+    def _own_bookings(
+        self,
+        payload: Mapping[str, Any],
+        venues: Sequence[Venue],
+        machines: Sequence[Machine],
+        now: datetime,
+    ) -> Iterator[tuple[Reservation, str | None]]:
+        """Decode individual Bookings5 rows without publishing their sessions."""
+        local_today = now.astimezone(self._tz).date()
+        for section, book in _ui_rows(payload, "Book"):
+            if book.get("Occupied") != 7:
+                continue
+            info = list(coerce_iterable(book.get("Infos")))
+            if len(info) < 2:
+                continue
+            venue_labels = (section.get("Title"), *coerce_iterable(section.get("Description")))
+            venue_ids = {venue.id for venue in venues if venue.name in venue_labels}
+            if not venue_ids and len(venues) == 1:
+                venue_ids = {venues[0].id}
+            found = [m for m in machines if m.venue_id in venue_ids and m.name == info[0]]
+            if len(found) != 1:
+                continue
+            day = _upcoming_date(book, local_today)
+            clock = re.search(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", str(info[1]))
+            if day is None or clock is None:
+                continue
+            h1, m1, h2, m2 = map(int, clock.groups())
+            if h1 > 23 or m1 > 59 or h2 > 24 or m2 > 59 or (h2 == 24 and m2 != 0):
+                continue
+            local_midnight = datetime.combine(day, datetime.min.time(), tzinfo=self._tz)
+            start = local_midnight + timedelta(hours=h1, minutes=m1)
+            end = local_midnight + timedelta(hours=h2, minutes=m2)
+            if end < start:
+                end += timedelta(days=1)
+            token = _action_session(book.get("Session"))
+            yield _make_reservation(found[0], start, end, now, can_cancel=token is not None), token
+
+    def _calendar_turns(
+        self, calendar: Mapping[str, Any], day: Mapping[str, Any], date_value: Any
+    ) -> Iterator[tuple[Mapping[str, Any], datetime, datetime]]:
+        """Read turn boundaries using the vendor's local clock and signed Crop."""
+        if not date_value:
+            return
+        try:
+            local_day = date.fromisoformat(str(date_value)[:10])
+        except ValueError:
+            return
+        midnight = datetime.combine(local_day, datetime.min.time(), tzinfo=self._tz)
+        minute = int(_extract_number(calendar.get("Start")) or 0)
+        for turn in _ui_objects(day.get("Turns")):
+            length = int(_extract_number(turn.get("Duration")) or 0)
+            crop = min(0, int(_extract_number(turn.get("Crop")) or 0))
+            minute += crop
+            begin = midnight + timedelta(minutes=minute)
+            minute += length
+            end = midnight + timedelta(minutes=minute)
+            if length > 0:
+                yield turn, begin.astimezone(UTC), end.astimezone(UTC)
 
     # -- payload decoding (v5 "UI description" payloads) --------------------
     @staticmethod
@@ -661,6 +850,11 @@ class KombineFlexProvider(LaundryProvider):
                     continue
                 entry = row.get("BookNew")
                 if not isinstance(entry, Mapping):
+                    continue
+                if entry.get("CalendarId") is None:
+                    # Bookings5 also carries a summary row ("Ny reservation") that
+                    # is not a category; turning it into a rule created a quota
+                    # sensor with no value.
                     continue
                 label = str(entry.get("Top") or entry.get("Text") or "Reservation")
                 foot = str(entry.get("Foot") or "")
@@ -1006,27 +1200,66 @@ def now_plus(delta: timedelta) -> datetime:
     """Return ``now + delta`` in UTC (used for a remaining-time estimate)."""
     return datetime.now(UTC) + delta
 
-    # -- operations -------------------------------------------------------
-    async def async_book(
-        self,
-        machine_id: str,
-        *,
-        venue_id: str | None = None,
-        start: datetime | None = None,
-        duration: timedelta | None = None,
-    ) -> Reservation:
-        """Booking is not mapped yet for this vendor -- see the dossier."""
-        raise LaundryCapabilityError(
-            "Booking via the e-vaskeri API is not implemented yet: the web bundle "
-            "names the booking endpoints but the request flow needs a live account "
-            "to confirm. Use the vendor app or the web app for now."
-        )
 
-    async def async_cancel(self, reservation_id: str, *, venue_id: str | None = None) -> None:
-        """Cancellation is not mapped yet for this vendor."""
-        raise LaundryCapabilityError("Cancelling e-vaskeri bookings is not implemented yet")
+def _ui_objects(value: Any) -> Iterator[Mapping[str, Any]]:
+    """Iterate over object nodes, ignoring unrelated UI nodes."""
+    return (item for item in coerce_iterable(value) if isinstance(item, Mapping))
 
-    # -- parsing helpers --------------------------------------------------
+
+def _ui_rows(
+    payload: Mapping[str, Any], key: str
+) -> Iterator[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """Yield matching UI row objects with their containing section."""
+    for section in _ui_objects(payload.get("Sections")):
+        for row in _ui_objects(section.get("Rows")):
+            item = row.get(key)
+            if isinstance(item, Mapping):
+                yield section, item
+
+
+def _action_session(value: Any) -> str | None:
+    """Accept a scalar or singleton token, never guess among multiple actions."""
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _upcoming_date(book: Mapping[str, Any], today: date) -> date | None:
+    """Recover the year omitted by Bookings5 using its upcoming weekday/date."""
+    weekdays = ("mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag")
+    weekday = str(book.get("DayName", "")).strip().casefold()
+    month = _MONTHS.get(str(book.get("Month", "")).strip().casefold())
+    day = _first_int(str(book.get("Day", "")))
+    if month is None or day is None:
+        return None
+    # The live calendar can extend into the following year; a weekday avoids
+    # assigning a next-year booking to the same date in the current year.
+    for year in (today.year, today.year + 1, today.year + 2):
+        try:
+            candidate = date(year, month, day)
+        except ValueError:
+            continue
+        if candidate >= today and (not weekday or weekday == weekdays[candidate.weekday()]):
+            return candidate
+    return None
+
+
+def _make_reservation(
+    machine: Machine, start: datetime, end: datetime, now: datetime, *, can_cancel: bool = True
+) -> Reservation:
+    """Use the same public ID for a newly booked turn and a later account read."""
+    start, end = start.astimezone(UTC), end.astimezone(UTC)
+    return Reservation(
+        id=f"{machine.venue_id}:{machine.id}:{start.isoformat()}",
+        venue_id=machine.venue_id,
+        machine_id=machine.id,
+        machine_name=machine.name,
+        start=start,
+        end=end,
+        can_cancel=can_cancel,
+        active=start <= now < end,
+    )
+
 
 
 def _int_or_none(value: float | None) -> int | None:

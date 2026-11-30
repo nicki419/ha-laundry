@@ -1,0 +1,80 @@
+{
+  "Sections": [
+    {
+      "Name": "cal0",
+      "Title": "Testvej 1",
+      "Description": [
+        "Vaskemaskine 2 - 6"
+      ],
+      "Rows": [
+        {
+          "Calendar": {
+            "Date": "2026-12-07T00:00:00.000",
+            "Today": -7,
+            "Scale": 50,
+            "Layout": 87,
+            "Start": 420,
+            "Duration": 870,
+            "Now": 1070,
+            "Individual": true,
+            "Remaning": 2,
+            "From": "2026-11-30T00:00:00.000",
+            "To": "2028-01-04T00:00:00.000",
+            "Disabled": false,
+            "CalendarId": 1,
+            "Units": [
+              {
+                "UnitId": 2,
+                "Text": "Vaskemaskine 2"
+              },
+              {
+                "UnitId": 3,
+                "Text": "Vaskemaskine 3"
+              },
+              {
+                "UnitId": 4,
+                "Text": "Vaskemaskine 4"
+              },
+              {
+                "UnitId": 5,
+                "Text": "Vaskemaskine 5"
+              },
+              {
+                "UnitId": 6,
+                "Text": "Vaskemaskine 6"
+              }
+            ],
+            "Days": [
+              {
+                "Date": "2026-12-07T00:00:00.000",
+                "DayName": "Mandag",
+                "Day": 7,
+                "Month": "december",
+                "Turns": [
+                  {
+                    "Duration": 120,
+                    "Crop": 0,
+                    "Type": 6,
+                    "Session": "turn-token",
+                    "Occupied": [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    "Pct": 0,
+                    "Green": 222
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "Collapsed": false
+    }
+  ],
+  "Session": "response-session",
+  "Return": 100
+}

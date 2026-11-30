@@ -119,7 +119,8 @@ public abstract class Root {
 | 207 / 208 | session expired / session error | `LaundryAuthError` → reauth |
 | 201 / 202 / 244 / 247 | bad password / user not found / wrong password / not a username | `LaundryAuthError` |
 | 209 / 210 | location invalid / not found | `LaundryNotFoundError` |
-| 104 / 240 / 241 | cancelled / order not found / order not OK | `LaundryBookingError` |
+| 104 / 106 | cancelled / booked | success for the corresponding action only |
+| 240 / 241 | order not found / order not OK | `LaundryNotFoundError` / vendor error |
 | 219 / 222 / 224 | authentication error / access denied / app denied | `LaundryAuthError` |
 
 The full enum is 40+ values (`Root.ReturnTypes`); unknown codes surface as a
@@ -136,7 +137,7 @@ every API name and its URL template). Confirmed endpoints:
 | `User/Logout3` | — |
 | `Location/Live4`, `Location/Live5` | — (live machine board) |
 | `User/Bookings3`, `/4`, `/5` | — (the user's bookings) |
-| `User/BookingMore3`, `/4` | — (older bookings) |
+| `User/BookingMore3`, `/4` | — (`/4` uses turn and per-machine action sessions on v5) |
 | `User/BookingInfo1` | — |
 | `Location/Calendar3`, `/4`, `/5` | `date`, `days`, `calendarid` |
 | `Location/Find3`, `/4`, `/5` | `search`, `limit`, `domain` |
@@ -161,44 +162,12 @@ Push registration is the one flow that is genuinely native, and it documents
 Crc = Base64(HMACSHA1(ASCII(appIdentifier + token), UTF8("1805" + tag)))
 ```
 
-## What the integration implements
+## Initial APK-only findings
 
-Confirmed and implemented:
-
-- `User/Login3` with username/password/guid → `Session`, or a pasted session id.
-- `Location/Live4` for the machine board.
-- `User/Bookings3` for reservations and the account summary.
-- The envelope, `Return` handling and the `&.json` URL builder, exactly.
-
-Deliberately **not** implemented, because the native code does not contain it:
-
-- **Booking and cancellation.** The booking screens (calendar → pass selection →
-  confirm, and the machine-group flow) are web-app code. The endpoint names are
-  known (`Location/Calendar3`, `User/Booking*`, `User/Order3`) but the request
-  flow and parameter semantics are not in the APK, so `capabilities.booking` and
-  `capabilities.cancellation` are `False` and the service raises
-  `LaundryCapabilityError` with a message pointing here.
-- **Payload field names.** The web app binds response JSON client-side
-  (Knockout templates), so the native binaries contain no DTOs for machines or
-  bookings. The provider decodes schema-adaptively: it walks the payload for
-  objects carrying a name-ish key (`Name`, `MachineName`, `Title`, …) and a
-  status-ish key (`State`, `Status`, `StateText`, …), normalises the value, and
-  falls back to `started/ready` timestamps when a word is unknown. Tests pin the
-  behaviour against fixtures in `tests/fixtures/kombine/`.
-- **Balance key.** Account summary keys are likewise not fixed (`Balance`,
-  `Saldo`, `Credit`, `AccountBalance`, `Amount` are accepted). First live
-  response will tell us which one is real.
-
-### What a live account would settle
-
-1. Exact JSON for `Location/Live4` (machine array key, id fields, time encoding).
-2. Which call carries the balance (`User/Bookings3` vs `User/Statement5`).
-3. The booking flow: calendar → slot → confirm, and whether it books a *pass*
-   (time slot) or a *machine group* (like RCO's `SetBookMachineGroup`).
-4. Whether `User/Order3` is "start the machine now" (as the name suggests) and
-   whether it needs a payment URL return trip (`User/Pay1`, `PayCallback`).
-
-Until then this provider is read-only by design, not by accident.
+The native APK identified endpoint names and the shared envelope but did not
+contain the booking UI or the payload schemas. The live observations below
+supersede the initial endpoint guesses. Whether `User/Order3` starts a machine
+and needs a payment return trip (`User/Pay1`, `PayCallback`) remains unconfirmed.
 
 ## Confirmed against a live account (v5 API)
 
@@ -246,13 +215,32 @@ laundry can allow two bookings in `Vaskemaskine 2 - 6` and two more in
 the whole room or account set `venue` or `account` instead. `limit` stays `None`
 unless the vendor states a maximum — the payload only gives what is *left*.
 
-### Still unconfirmed
+### Booking and cancellation (verified live)
 
-The booking write itself. `BookNew` only describes the entry point; the calendar
-(`Location/Calendar4|5`) and the commit call have not been exercised, so
-`capabilities.booking` stays `False`. When it is implemented: a test reservation
-must be cancelled again, and the quota must be re-read afterwards because the
-categories are metered separately.
+All calls are GET requests with `App=TUK&session=<token>&domain=e-vaskeri.dk&tick=<ms>&native=0&.json`.
+
+1. With the **account session**, read `User/Bookings5` for `BookNew.CalendarId`,
+   then `Location/Calendar5` with `date=YYYY-MM-DD&days=1&calendarid=<id>`.
+   Match the local date/time in `Sections[].Rows[].Calendar.Days[].Turns[]`.
+   Occupancy is indexed by `Calendar.Units`; `0` is free and `7` means the
+   account owns that unit's turn.
+2. **Multi-unit (`Type=6`):** GET `User/BookingMore4` with the turn's `Session`
+   and no extra parameters. The response lists per-machine `Rows[].Book`
+   actions. Select the requested machine by `Book.Infos[0]` and `Occupied=0`,
+   then GET `User/BookingMore4` again with **that row's** `Book.Session`.
+   The per-machine token and this endpoint were the missing pieces.
+3. **Single-unit (`Type=0`):** GET `Location/Calendar5` again with the same
+   `date`, `days`, and `calendarid`, replacing the API session with `Turn.Session`.
+   Successful writes on both paths return **106**, not the ordinary read code 100.
+4. **Cancel:** GET `User/Bookings5` with the account session. The upcoming
+   reservations section has `Rows[].Book` with `Occupied=7`, a machine/time
+   label, and a fresh `Book.Session`. GET `User/Bookings4` with that token and
+   no extra parameters; **104** confirms cancellation. Publishing the action
+   session as a reservation ID would expose it to HA, so the provider instead
+   uses a stable ID derived from the venue, machine and UTC start.
+
+No payment or app-only step was needed. A fresh `Location/Calendar4` read verifies
+occupancy and `User/Bookings5` verifies the category quota.
 
 ## Notes on the acquisition
 
