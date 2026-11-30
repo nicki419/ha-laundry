@@ -37,6 +37,21 @@ def _entry(**options) -> MockConfigEntry:
     )
 
 
+def _entity_id(hass: HomeAssistant, entry: MockConfigEntry, suffix: str) -> str:
+    """Resolve an entity id from its unique id.
+
+    Entity ids depend on Home Assistant's naming rules (device name, area,
+    registry history), which differ between releases. Unique ids are ours and
+    stable, so tests assert through them.
+    """
+    registry = er.async_get(hass)
+    wanted = f"{entry.entry_id}_{suffix}"
+    for entity in registry.entities.values():
+        if entity.config_entry_id == entry.entry_id and entity.unique_id == wanted:
+            return entity.entity_id
+    raise AssertionError(f"no entity with unique id {wanted!r}")
+
+
 @pytest.fixture
 def provider() -> FakeProvider:
     """Return the fake provider shared with the setup patch."""
@@ -64,19 +79,23 @@ async def test_setup_and_unload(hass: HomeAssistant, provider: FakeProvider) -> 
     for service in ("book", "cancel", "refresh"):
         assert hass.services.has_service(DOMAIN, service)
 
-    states = {state.entity_id for state in hass.states.async_all()}
-    assert "sensor.nordre_alle_12_balance" in states
-    assert "sensor.nordre_alle_12_vask_1_status" in states
-    assert "sensor.nordre_alle_12_vask_1_remaining_time" in states
-    assert "binary_sensor.nordre_alle_12_vask_1_in_use" in states
-    assert "calendar.nordre_alle_12_bookings" in states
+    balance_id = _entity_id(hass, entry, "nordre_alle_12_balance")
+    status_id = _entity_id(hass, entry, "nordre_alle_12_vask_1_status")
+    remaining_id = _entity_id(hass, entry, "nordre_alle_12_vask_1_remaining_time")
+    in_use_id = _entity_id(hass, entry, "nordre_alle_12_vask_1_in_use")
+    calendar_id = _entity_id(hass, entry, "nordre_alle_12_calendar")
+    assert balance_id.startswith("sensor.")
+    assert status_id.startswith("sensor.")
+    assert remaining_id.startswith("sensor.")
+    assert in_use_id.startswith("binary_sensor.")
+    assert calendar_id.startswith("calendar.")
 
-    balance = hass.states.get("sensor.nordre_alle_12_balance")
+    balance = hass.states.get(balance_id)
     assert balance.state == "125.5"
     assert balance.attributes["venue_id"] == "nordre_alle_12"
     assert balance.attributes["entry_id"] == entry.entry_id
 
-    status = hass.states.get("sensor.nordre_alle_12_vask_1_status")
+    status = hass.states.get(status_id)
     assert status.state == MachineState.RUNNING.value
     assert status.attributes["machine_id"] == "vask_1"
     assert status.attributes["kind"] == "washer"
@@ -106,11 +125,9 @@ async def test_entities_are_disabled_for_unselected_venue(
 ) -> None:
     """Venues not selected in the options produce no entities."""
     entry = await _setup(hass, provider, **{CONF_VENUES: []})
-    states = {state.entity_id for state in hass.states.async_all()}
-    assert not any(
-        entity.startswith(("sensor.nordre", "button.nordre", "calendar.nordre"))
-        for entity in states
-    )
+    registry = er.async_get(hass)
+    created = [e for e in registry.entities.values() if e.config_entry_id == entry.entry_id]
+    assert created == []
     assert entry.state == ConfigEntryState.LOADED
 
 
@@ -167,22 +184,23 @@ async def test_cancel_service(hass: HomeAssistant, provider: FakeProvider) -> No
 
 async def test_calendar_lists_bookings(hass: HomeAssistant, provider: FakeProvider) -> None:
     """The venue calendar exposes the reservations."""
-    await _setup(hass, provider)
+    entry = await _setup(hass, provider)
     start = dt_util.utcnow() - timedelta(hours=1)
     end = dt_util.utcnow() + timedelta(hours=4)
+    calendar_id = _entity_id(hass, entry, "nordre_alle_12_calendar")
     events = await hass.services.async_call(
         "calendar",
         "get_events",
         {
-            "entity_id": "calendar.nordre_alle_12_bookings",
+            "entity_id": calendar_id,
             "start_date_time": start.isoformat(),
             "end_date_time": end.isoformat(),
         },
         blocking=True,
         return_response=True,
     )
-    assert len(events["calendar.nordre_alle_12_bookings"]["events"]) == 1
-    assert events["calendar.nordre_alle_12_bookings"]["events"][0]["summary"].startswith("Vask 1")
+    assert len(events[calendar_id]["events"]) == 1
+    assert events[calendar_id]["events"][0]["summary"].startswith("Vask 1")
 
 
 async def test_state_change_event_is_fired(hass: HomeAssistant, provider: FakeProvider) -> None:
