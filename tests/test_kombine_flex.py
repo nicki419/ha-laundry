@@ -176,7 +176,9 @@ async def test_booking_selects_the_machine_token_and_returns_the_vendor_turn(
             token = query["session"][0]
             assert token in ("turn-token", "book-token-2")
             fixture = "booked" if token == "book-token-2" and confirmed else "choices"
-            session.responses["User/BookingMore4"] = load_json(f"kombine/booking_more4_{fixture}.json")
+            session.responses["User/BookingMore4"] = load_json(
+                f"kombine/booking_more4_{fixture}.json"
+            )
         if "/Location/Calendar5/" in url:
             assert query["date"] == ["2026-12-07"]
             assert query["days"] == ["1"]
@@ -252,10 +254,12 @@ async def test_closed_turn_does_not_send_an_action_request() -> None:
 
 @freeze_time("2026-11-30")
 async def test_cancellation_resolves_a_fresh_account_action_token() -> None:
-    session = kombine_session(**{
-        "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
-        "User/Bookings4": load_json("kombine/bookings4_cancelled.json"),
-    })
+    session = kombine_session(
+        **{
+            "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
+            "User/Bookings4": load_json("kombine/bookings4_cancelled.json"),
+        }
+    )
     provider = KombineFlexProvider(CONFIG, session=session)
     await provider.async_connect()
     await provider.async_cancel(_RESERVATION_ID, venue_id="testvej_1")
@@ -274,10 +278,12 @@ async def test_cancellation_recovers_when_the_account_read_has_an_empty_body(mon
         pass
 
     monkeypatch.setattr("custom_components.laundry_hub.providers.kombine_flex.sleep", no_sleep)
-    session = kombine_session(**{
-        "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
-        "User/Bookings4": load_json("kombine/bookings4_cancelled.json"),
-    })
+    session = kombine_session(
+        **{
+            "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
+            "User/Bookings4": load_json("kombine/bookings4_cancelled.json"),
+        }
+    )
     get = session.get
     empty = True
 
@@ -297,19 +303,20 @@ async def test_cancellation_recovers_when_the_account_read_has_an_empty_body(mon
 
 @freeze_time("2026-11-30")
 async def test_snapshot_lists_own_bookings_without_exposing_action_tokens() -> None:
-    session = kombine_session(**{
-        "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
-    })
+    session = kombine_session(
+        **{
+            "User/Bookings5": load_json("kombine/bookings5_with_reservation.json"),
+        }
+    )
     provider = KombineFlexProvider(CONFIG, session=session)
     await provider.async_connect()
     snapshot = await provider.async_fetch_snapshot()
     assert provider.capabilities.reservations_included_in_snapshot
-    reservation, = snapshot.reservations
+    (reservation,) = snapshot.reservations
     assert reservation.id == _RESERVATION_ID
     assert reservation.start == _BOOKING_START
     assert reservation.end == _BOOKING_START + timedelta(hours=2)
     assert "cancel-token" not in repr(reservation)
-
 
 
 async def test_summary_row_without_a_calendar_is_not_a_quota() -> None:

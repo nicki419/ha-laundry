@@ -438,7 +438,8 @@ class KombineFlexProvider(LaundryProvider):
         bookable_venues = {rule.venue_id for rule in rules if rule.enabled and rule.machine_ids}
         bookable_machines = {
             (rule.venue_id, machine_id)
-            for rule in rules if rule.enabled
+            for rule in rules
+            if rule.enabled
             for machine_id in rule.machine_ids
         }
         venues = [replace(venue, bookable=venue.id in bookable_venues) for venue in venues]
@@ -490,7 +491,8 @@ class KombineFlexProvider(LaundryProvider):
             raise LaundryBookingError("The requested turn has already started")
         venues, machines = self._parse_live_board(await self._get("Location/Live5"))
         candidates = [
-            machine for machine in machines
+            machine
+            for machine in machines
             if machine.id == machine_id and (venue_id is None or machine.venue_id == venue_id)
         ]
         if len(candidates) != 1:
@@ -499,7 +501,8 @@ class KombineFlexProvider(LaundryProvider):
         (venue,) = [venue for venue in venues if venue.id == machine.venue_id]
         bookings = await self._get("User/Bookings5")
         rules = [
-            rule for rule in self._parse_booking_rules(bookings, venues, machines)
+            rule
+            for rule in self._parse_booking_rules(bookings, venues, machines)
             if rule.venue_id == machine.venue_id and machine.id in rule.machine_ids
         ]
         if len(rules) != 1 or rules[0].extra.get("calendar_id") is None:
@@ -526,7 +529,9 @@ class KombineFlexProvider(LaundryProvider):
                 continue
             position = positions[0]
             for day in _ui_objects(calendar.get("Days")):
-                for turn, turn_start, turn_end in self._calendar_turns(calendar, day, day.get("Date")):
+                for turn, turn_start, turn_end in self._calendar_turns(
+                    calendar, day, day.get("Date")
+                ):
                     if turn_start < now or (requested is not None and turn_start != requested):
                         continue
                     occupied = list(coerce_iterable(turn.get("Occupied")))
@@ -538,12 +543,17 @@ class KombineFlexProvider(LaundryProvider):
                     if turn.get("Type") == 6:
                         choices = await self._get("User/BookingMore4", session=token)
                         matches = [
-                            book for _, book in _ui_rows(choices, "Book")
+                            book
+                            for _, book in _ui_rows(choices, "Book")
                             if tuple(coerce_iterable(book.get("Infos")))[:1] == (machine.name,)
                             and str(book.get("CalendarId")) == str(params["calendarid"])
                             and book.get("Occupied") == 0
                         ]
-                        token = _action_session(matches[0].get("Session")) if len(matches) == 1 else None
+                        token = (
+                            _action_session(matches[0].get("Session"))
+                            if len(matches) == 1
+                            else None
+                        )
                         if token is None:
                             continue
                         await self._get(
@@ -551,7 +561,10 @@ class KombineFlexProvider(LaundryProvider):
                         )
                     elif turn.get("Type") == 0 and len(units) == 1:
                         await self._get(
-                            "Location/Calendar5", session=token, action_result=RETURN_BOOKED, **params
+                            "Location/Calendar5",
+                            session=token,
+                            action_result=RETURN_BOOKED,
+                            **params,
                         )
                     else:
                         continue
@@ -566,7 +579,9 @@ class KombineFlexProvider(LaundryProvider):
         bookings = await self._get("User/Bookings5")
         actions = [
             token
-            for reservation, token in self._own_bookings(bookings, venues, machines, datetime.now(UTC))
+            for reservation, token in self._own_bookings(
+                bookings, venues, machines, datetime.now(UTC)
+            )
             if reservation.id == reservation_id
             and (venue_id is None or reservation.venue_id == venue_id)
         ]
@@ -1259,7 +1274,6 @@ def _make_reservation(
         can_cancel=can_cancel,
         active=start <= now < end,
     )
-
 
 
 def _int_or_none(value: float | None) -> int | None:
