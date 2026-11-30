@@ -71,6 +71,63 @@ class FakeShadowRoot {
   appendChild() {}
 }
 
+
+class FakeDomNode {
+  constructor({ body = false } = {}) {
+    this.style = { cssText: "" };
+    this._html = "";
+    this.children = [];
+    this.parent = null;
+    this.isBodyNode = body;
+    this.listeners = new Map();
+  }
+
+  set innerHTML(value) {
+    this._html = String(value);
+    this.children = [];
+  }
+
+  get innerHTML() {
+    return this._html;
+  }
+
+  appendChild(child) {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+
+  remove() {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter((c) => c !== this);
+      this.parent = null;
+    }
+  }
+
+  get isConnected() {
+    return this.isBodyNode || this.parent !== null;
+  }
+
+  addEventListener(type, handler) {
+    this.listeners.set(type, handler);
+  }
+
+  fire(type, event = {}) {
+    const handler = this.listeners.get(type);
+    if (handler) handler({ target: this, preventDefault() {}, stopPropagation() {}, ...event });
+  }
+
+  querySelector(selector) {
+    if (selector === ".panel") return new FakeDomNode();
+    return null;
+  }
+
+  querySelectorAll(selector) {
+    if (selector === "[data-close-detail]") return [new FakeDomNode(), new FakeDomNode()];
+    return [];
+  }
+}
+
 class FakeElement {
   constructor() {
     this.shadowRoot = null;
@@ -162,7 +219,8 @@ function loadCard(overrides = {}) {
     Array,
     HTMLElement: FakeElement,
     document: {
-      createElement: () => new FakeElement(),
+      body: new FakeDomNode({ body: true }),
+      createElement: (tag) => (tag === "div" ? new FakeDomNode() : new FakeElement()),
       _keydown: [],
       addEventListener(type, handler) {
         if (type === "keydown") this._keydown.push(handler);
@@ -512,7 +570,7 @@ test("a running machine shows its programme and temperature", () => {
   assert.ok(html.includes("60 °C"), "temperature is on the tile");
 });
 
-test("clicking a machine shows its programme, schedule and history", () => {
+test("clicking a machine opens a dialog mounted on the page, not the card", () => {
   const states = [
     venueSensor("room", "Laundry room", "Mock account", 1),
     machineSensor("room", "Laundry room", "m1", "Vaskemaskine 2", "running", {
@@ -528,24 +586,28 @@ test("clicking a machine shows its programme, schedule and history", () => {
       },
     }),
   ];
-  const { card } = renderCard(states);
-  assert.ok(!card.shadowRoot.innerHTML.includes('class="modal"'), "closed by default");
+  const { Card, document: doc } = loadCard();
+  const card = new Card();
+  card.setConfig({ type: "custom:laundry-hub-card" });
+  card.hass = makeHass(states);
+
+  assert.equal(doc.body.children.length, 0, "nothing is mounted before a click");
 
   card._toggleDetail("room:m1");
-  const html = card.shadowRoot.innerHTML;
-  assert.ok(html.includes('class="modal"'), "the dialog opens");
-  assert.ok(html.includes("<dialog"), "as a modal dialog in the top layer");
-  assert.ok(html.includes('class="machine-dialog"'), "the dialog carries its class");
-  assert.ok(html.includes("data-close-detail"), "with a close control");
-  assert.ok(html.includes("Kulørt"), "programme is in the panel");
-  assert.ok(html.includes("60 °C"), "temperature is in the panel");
-  assert.ok(html.includes("Booked or free"), "schedule heading");
-  assert.ok(html.includes("Booked") && html.includes("Free"), "slot states");
-  assert.ok(html.includes("Your runs"), "history heading");
-  assert.ok(html.includes("Vaskemaskine 2 finished"), "history entry");
+  assert.equal(doc.body.children.length, 1, "one overlay is mounted on the page");
+  const overlay = doc.body.children[0];
+  assert.match(overlay.style.cssText, /position:fixed/, "the overlay is fixed to the viewport");
+  assert.ok(overlay.innerHTML.includes('class="panel"'), "with the dialog panel");
+  assert.ok(overlay.innerHTML.includes("Kulørt"), "programme is in the dialog");
+  assert.ok(overlay.innerHTML.includes("60 °C"), "temperature is in the dialog");
+  assert.ok(overlay.innerHTML.includes("Booked or free"), "schedule heading");
+  assert.ok(overlay.innerHTML.includes("Booked") && overlay.innerHTML.includes("Free"), "slot states");
+  assert.ok(overlay.innerHTML.includes("Your runs"), "history heading");
+  assert.ok(overlay.innerHTML.includes("Vaskemaskine 2 finished"), "history entry");
+  assert.ok(!card.shadowRoot.innerHTML.includes('class="panel"'), "nothing expands inside the card");
 
   card._toggleDetail("room:m1");
-  assert.ok(!card.shadowRoot.innerHTML.includes('class="modal"'), "clicking again closes it");
+  assert.equal(doc.body.children.length, 0, "closing removes the overlay");
 });
 
 test("Escape closes the machine dialog", () => {
@@ -555,19 +617,18 @@ test("Escape closes the machine dialog", () => {
       attributes: { booked_by_me: true, slots: [], history: [] },
     }),
   ];
-  const { Card, document: doc } = (() => {
-    const loaded = loadCard();
-    return { Card: loaded.Card, document: loaded.document };
-  })();
+  const { Card, document: doc } = loadCard();
   const card = new Card();
   card.setConfig({ type: "custom:laundry-hub-card" });
   card.hass = makeHass(states);
   card.connectedCallback();
 
   card._toggleDetail("room:m1");
-  assert.ok(card.shadowRoot.innerHTML.includes('class="modal"'), "dialog is open");
+  assert.equal(doc.body.children.length, 1, "dialog is open");
+
   doc.pressEscape();
-  assert.ok(!card.shadowRoot.innerHTML.includes('class="modal"'), "Escape closes it");
+  assert.equal(doc.body.children.length, 0, "Escape closes it");
+
   card.disconnectedCallback();
   assert.equal(doc._keydown.length, 0, "the listener is removed on disconnect");
 });

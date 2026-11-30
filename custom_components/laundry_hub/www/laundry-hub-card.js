@@ -56,6 +56,35 @@ const STATE_ICON = {
   unknown: "mdi:help-circle-outline",
 };
 
+const CARD_VERSION = "0.4.0";
+
+/**
+ * Styles for the machine dialog, which is mounted on document.body (outside the
+ * card and outside this shadow root) so no ancestor transform can trap it.
+ */
+const OVERLAY_CSS = `<style>
+  .backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45); }
+  .panel { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(420px, 92vw); max-height: 82vh; overflow-y: auto; box-sizing: border-box;
+    background: var(--card-background-color, #fff); color: var(--primary-text-color);
+    border-radius: 14px; padding: 14px 16px 16px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+    font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif); }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .title { font-size: 1rem; font-weight: 600; }
+  .close { border: 0; background: transparent; color: var(--secondary-text-color);
+    font-size: 1rem; line-height: 1; cursor: pointer; padding: 6px 8px; border-radius: 8px; }
+  .close:hover { background: var(--secondary-background-color); }
+  .body { margin-top: 6px; }
+  .foot { margin-top: 10px; font-size: 0.68rem; color: var(--secondary-text-color); opacity: 0.7; }
+  .detail-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em;
+    color: var(--secondary-text-color); margin: 8px 0 2px; }
+  .detail-row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.8rem;
+    color: var(--secondary-text-color); padding: 1px 0; }
+  .detail-row b { color: var(--primary-text-color); font-weight: 500; }
+  .detail-row b.taken { color: var(--warning-color, #ff9800); }
+  .detail-row b.free { color: var(--success-color, #43a047); }
+</style>`;
+
 const CARD_CSS = `
   :host { display: block; }
   ha-card { padding: 16px; }
@@ -115,29 +144,7 @@ const CARD_CSS = `
   .group-title:first-child { margin-top: 0; }
   .group-count { color: var(--secondary-text-color); opacity: 0.75; }
   .machine { cursor: pointer; }
-  .machine-dialog { position: fixed; inset: 0; margin: auto; border: 0; padding: 0;
-    background: transparent; color: inherit; max-width: none; max-height: none;
-    overflow: visible; width: -moz-fit-content; width: fit-content; height: fit-content; }
-  .machine-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-  .machine-dialog .modal {
-    width: min(420px, 92vw); max-height: 82vh; overflow-y: auto; box-sizing: border-box;
-    background: var(--card-background-color, #fff); color: var(--primary-text-color);
-    border-radius: 14px; padding: 14px 16px 16px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
-    margin: 0 auto; }
-  .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .modal-title { font-size: 1rem; font-weight: 600; }
-  .modal-close { border: 0; background: transparent; color: var(--secondary-text-color);
-    font-size: 1rem; line-height: 1; cursor: pointer; padding: 6px 8px; border-radius: 8px; }
-  .modal-close:hover { background: var(--secondary-background-color); }
-  .modal-body { margin-top: 6px; }
   .detail { padding-top: 2px; }
-  .detail-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em;
-    color: var(--secondary-text-color); margin: 8px 0 2px; }
-  .detail-row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.8rem;
-    color: var(--secondary-text-color); padding: 1px 0; }
-  .detail-row b { color: var(--primary-text-color); font-weight: 500; }
-  .detail-row b.taken { color: var(--warning-color, #ff9800); }
-  .detail-row b.free { color: var(--success-color, #43a047); }
   .note { font-size: 0.85rem; color: var(--secondary-text-color); margin: 4px 0 10px; }
   .all-row { display: flex; justify-content: flex-end; margin-top: 10px; }
   .all-link {
@@ -204,6 +211,7 @@ class LaundryHubCard extends HTMLElement {
     this._timer = undefined;
     if (this._onKeyDown) document.removeEventListener("keydown", this._onKeyDown);
     this._onKeyDown = undefined;
+    this._removeOverlay();
   }
 
   set hass(hass) {
@@ -461,31 +469,64 @@ class LaundryHubCard extends HTMLElement {
         </div>
         ${selector}
         ${this._renderVenue(venue)}
-      </ha-card>
-      ${this._renderDetailModal()}`;
+      </ha-card>`;
     this._bindActions();
-    this._showDetailDialog();
+    this._syncOverlay();
   }
 
   /**
-   * Put the detail dialog in the browser's top layer.
+   * Keep the machine dialog in sync with the card state.
    *
-   * `position: fixed` is not reliable here: Home Assistant's view containers use
-   * transforms and overflow on mobile, which makes a fixed child lay out inside
-   * the card instead of over the page. A modal <dialog> escapes that entirely.
+   * The dialog is mounted on document.body, not inside the card: Home Assistant's
+   * mobile view wraps cards in containers with `transform` and `overflow`, and
+   * any transformed ancestor turns a `position: fixed` child into an in-flow box
+   * — which is exactly why the earlier inline/fixed attempts "expanded" on a
+   * phone instead of covering the screen. body has no such ancestor.
    */
-  _showDetailDialog() {
-    const dialog = this.shadowRoot.querySelector("dialog.machine-dialog");
-    if (!dialog || dialog.open) return;
-    if (typeof dialog.showModal === "function") {
-      try {
-        dialog.showModal();
-        return;
-      } catch (err) {
-        // fall through to the attribute form below
-      }
+  _syncOverlay() {
+    const machine = this._detail ? this._findMachine(this._detail) : undefined;
+    if (!machine) {
+      this._removeOverlay();
+      return;
     }
-    dialog.setAttribute("open", "");
+    const holder = this._ensureOverlay();
+    if (!holder) return;
+    holder.innerHTML = `${OVERLAY_CSS}
+      <div class="backdrop" data-close-detail></div>
+      <div class="panel" role="dialog" aria-modal="true" aria-label="${this._escape(machine.name)}">
+        <div class="head">
+          <span class="title">${this._escape(machine.name)}</span>
+          <button class="close" data-close-detail aria-label="Close">✕</button>
+        </div>
+        <div class="body">${this._renderMachineDetail(machine)}</div>
+        <div class="foot">Laundry Hub ${CARD_VERSION}</div>
+      </div>`;
+    holder.querySelectorAll("[data-close-detail]").forEach((node) => {
+      node.addEventListener("click", (event) => {
+        event.preventDefault();
+        this._closeDetail();
+      });
+    });
+    holder.querySelector(".panel").addEventListener("click", (event) => event.stopPropagation());
+  }
+
+  /** Create the overlay host once and keep it attached to the page. */
+  _ensureOverlay() {
+    if (this._overlay && this._overlay.isConnected) return this._overlay;
+    const holder = document.createElement("div");
+    holder.id = "laundry-hub-overlay";
+    holder.style.cssText =
+      "position:fixed;inset:0;z-index:9999;display:block;background:transparent;";
+    (document.body || document.documentElement).appendChild(holder);
+    this._overlay = holder;
+    return holder;
+  }
+
+  _removeOverlay() {
+    if (this._overlay) {
+      this._overlay.remove();
+      this._overlay = undefined;
+    }
   }
 
   _renderVenueSelect(venues, active) {
@@ -668,23 +709,6 @@ class LaundryHubCard extends HTMLElement {
       </div>`;
   }
 
-  /** The dialog shown when a machine tile is clicked. */
-  _renderDetailModal() {
-    if (!this._detail) return "";
-    const machine = this._findMachine(this._detail);
-    if (!machine) return "";
-    return `
-      <dialog class="machine-dialog" aria-label="${this._escape(machine.name)}">
-        <div class="modal">
-          <div class="modal-head">
-            <span class="modal-title">${this._escape(machine.name)}</span>
-            <button class="modal-close" data-close-detail aria-label="Close">✕</button>
-          </div>
-          <div class="modal-body">${this._renderMachineDetail(machine)}</div>
-        </div>
-      </dialog>`;
-  }
-
   /** Find a machine by its "venue:machine" key. */
   _findMachine(key) {
     const [venueId, machineId] = String(key).split(":");
@@ -771,18 +795,6 @@ class LaundryHubCard extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-close-detail]").forEach((trigger) => {
       trigger.addEventListener("click", () => this._closeDetail());
     });
-    const dialog = this.shadowRoot.querySelector("dialog.machine-dialog");
-    if (dialog) {
-      // Escape fires "cancel" natively; a click on the ::backdrop is a click on
-      // the dialog element itself (the panel is its child).
-      dialog.addEventListener("cancel", (event) => {
-        event.preventDefault();
-        this._closeDetail();
-      });
-      dialog.addEventListener("click", (event) => {
-        if (event.target === dialog) this._closeDetail();
-      });
-    }
     const showAll = this.shadowRoot.querySelector("button[data-show-all]");
     if (showAll) {
       showAll.addEventListener("click", () => this._showAllMachines());
@@ -798,15 +810,15 @@ class LaundryHubCard extends HTMLElement {
     this._detail = this._detail === key ? null : key;
     this._signature = null;
     this._render();
+    this._syncOverlay();
   }
 
   /** Close the detail dialog. */
   _closeDetail() {
     if (!this._detail) return;
-    const dialog = this.shadowRoot.querySelector("dialog.machine-dialog");
-    if (dialog && dialog.open && typeof dialog.close === "function") dialog.close();
     this._detail = null;
     this._signature = null;
+    this._removeOverlay();
     this._render();
   }
 
@@ -1045,4 +1057,4 @@ if (!window.customCards.some((card) => card.type === "laundry-hub-card")) {
   });
 }
 
-console.info("%c LAUNDRY-HUB-CARD %c 0.3.0 ", "background:#3b82f6;color:#fff;border-radius:3px 0 0 3px", "background:#1f2937;color:#fff;border-radius:0 3px 3px 0");
+console.info(`%c LAUNDRY-HUB-CARD %c ${CARD_VERSION} `, "background:#3b82f6;color:#fff;border-radius:3px 0 0 3px", "background:#1f2937;color:#fff;border-radius:0 3px 3px 0");
