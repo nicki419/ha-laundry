@@ -11,7 +11,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
+from .calendar_feed import CalendarFeed
 from .const import (
     CONF_NOTIFY_ON_AVAILABLE,
     CONF_NOTIFY_ON_BOOKING,
@@ -55,7 +57,9 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
 
     config_entry: ConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, provider: LaundryProvider) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, provider: LaundryProvider, feed: CalendarFeed
+    ) -> None:
         """Create the coordinator for a config entry."""
         interval = int(entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
         interval = max(MIN_SCAN_INTERVAL, min(MAX_SCAN_INTERVAL, interval))
@@ -67,6 +71,7 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
             config_entry=entry,
         )
         self.provider = provider
+        self._calendar_feed = feed
         self.entry = entry
         self._previous_states: dict[str, MachineState] = {}
         self._announced_reservations: set[str] = set()
@@ -100,6 +105,7 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
         except LaundryError as err:
             raise UpdateFailed(f"{self.entry.title}: {err}") from err
 
+        await self._calendar_feed.async_update(snapshot, dt_util.utcnow())
         self._process_transitions(snapshot)
         return snapshot
 

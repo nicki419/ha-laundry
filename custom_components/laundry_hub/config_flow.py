@@ -299,7 +299,7 @@ class LaundryHubOptionsFlow(OptionsFlow):
         current = entry.options
 
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            return self.async_create_entry(title="", data={**current, **user_input})
 
         schema = vol.Schema(
             {

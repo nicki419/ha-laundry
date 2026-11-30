@@ -18,6 +18,7 @@ from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .calendar_feed import calendar_url
 from .coordinator import LaundryHubCoordinator
 from .entity import MachineEntity, VenueEntity
 from .provider import MachineState, ReservationRule, Venue
@@ -172,6 +173,7 @@ def _next_booking(coordinator: LaundryHubCoordinator, venue: Venue) -> datetime 
 class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
     """A sensor describing one laundry room or the account."""
 
+    _unrecorded_attributes = frozenset({"calendar_url"})
     entity_description: LaundryVenueSensor
 
     def __init__(
@@ -207,6 +209,7 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
             visible = runs[:HISTORY_LIMIT]
             days = {run.at.date().isoformat() for run in visible}
             history = {
+                "calendar_url": calendar_url(self.hass, self.coordinator.entry),
                 "history_prices": any(run.price is not None for run in visible),
                 "history_truncated": len(runs) > HISTORY_LIMIT,
                 "history": [

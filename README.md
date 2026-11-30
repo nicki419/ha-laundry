@@ -127,6 +127,29 @@ groups naturally and areas/automations work per machine.
 | `button.<venue>_cancel_next_booking` | provider-dependent |
 | `calendar.<venue>_bookings` | your reservations |
 
+### Subscribe to reservations in another calendar
+
+1. In Home Assistant, open **Developer Tools → States** and find the laundry
+   room's **Next booking** sensor (`sensor.<venue>_next_booking`). Copy its
+   `calendar_url` attribute.
+2. In your calendar app, choose **Subscribe by URL** (not a one-time import)
+   and paste the URL. Each room for the same provider account points to the
+   same feed, which includes reservations for all rooms on that account.
+
+The URL uses Home Assistant's configured **external** URL first, then its
+**internal** URL. If neither is configured, the attribute is the relative path
+`/api/laundry_hub/calendar/<token>.ics`; prepend a Home Assistant base URL
+reachable from your calendar app. Use HTTPS for subscriptions outside your home.
+
+The URL itself is a private credential: anyone with it can read the feed
+without signing in to Home Assistant. Don't post it publicly or include it in
+screenshots or shared logs. The feed includes upcoming and in-progress bookings,
+not ended ones, and retains the last good data if the provider goes offline.
+Cancelled upcoming bookings are marked cancelled until their original end time
+or 60 days after detection, whichever is sooner. The feed suggests a 15-minute
+refresh interval, but your calendar app controls when it polls and how it
+handles cancelled entries.
+
 ## Services
 
 ```yaml

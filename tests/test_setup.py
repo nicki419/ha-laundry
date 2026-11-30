@@ -33,14 +33,17 @@ INIT_MODULE = "custom_components.laundry_hub.create_provider"
 CREDENTIALS = {"base_url": "https://laundry.example.com", "username": "nick", "password": "secret"}
 
 
-def _entry(**options) -> MockConfigEntry:
-    return MockConfigEntry(
+def _registered_entry(hass: HomeAssistant, **options) -> MockConfigEntry:
+    """Create and register a fresh entry on the caller's Home Assistant instance."""
+    entry = MockConfigEntry(
         domain=DOMAIN,
         title="Home laundry",
         data={CONF_PROVIDER: "rco_vision", CONF_CREDENTIALS: CREDENTIALS},
         options={CONF_VENUES: ["nordre_alle_12"], **options},
         unique_id="rco_vision_nick",
     )
+    entry.add_to_hass(hass)
+    return entry
 
 
 def _entity_id(hass: HomeAssistant, entry: MockConfigEntry, suffix: str) -> str:
@@ -58,16 +61,9 @@ def _entity_id(hass: HomeAssistant, entry: MockConfigEntry, suffix: str) -> str:
     raise AssertionError(f"no entity with unique id {wanted!r}")
 
 
-@pytest.fixture
-def provider() -> FakeProvider:
-    """Return the fake provider shared with the setup patch."""
-    return FakeProvider(CREDENTIALS)
-
-
 async def _setup(hass: HomeAssistant, provider: FakeProvider, **options) -> MockConfigEntry:
-    """Set the entry up with the fake provider."""
-    entry = _entry(**options)
-    entry.add_to_hass(hass)
+    """Register and set up a fresh entry with the fake provider."""
+    entry = _registered_entry(hass, **options)
     with patch(INIT_MODULE, return_value=provider):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -117,8 +113,7 @@ async def test_setup_and_unload(hass: HomeAssistant, provider: FakeProvider) -> 
 async def test_setup_requires_auth_reauth(hass: HomeAssistant, provider: FakeProvider) -> None:
     """Rejected credentials start the reauth flow instead of failing forever."""
     provider.fail_connect = LaundryAuthError("nope")
-    entry = _entry()
-    entry.add_to_hass(hass)
+    entry = _registered_entry(hass)
     with patch(INIT_MODULE, return_value=provider):
         assert not await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -237,14 +232,13 @@ async def test_setup_propagates_first_refresh_not_ready(hass, provider):
     ):
         coordinator.return_value.async_config_entry_first_refresh = AsyncMock(side_effect=error)
         with pytest.raises(ConfigEntryNotReady) as raised:
-            await async_setup_entry(hass, _entry())
+            await async_setup_entry(hass, _registered_entry(hass))
     assert raised.value is error
 
 
 async def test_setup_without_initial_snapshot_waits_for_retry(hass, provider):
     """Even a first-refresh helper returning without data cannot start the platforms."""
-    entry = _entry()
-    entry.add_to_hass(hass)
+    entry = _registered_entry(hass)
     with (
         patch(INIT_MODULE, return_value=provider),
         patch.object(DataUpdateCoordinator, "async_config_entry_first_refresh"),
@@ -289,8 +283,7 @@ async def test_next_booking_sensor_publishes_bounded_personal_history(hass: Home
         {"session": "fixture-session"},
         session=kombine_session(**{"User/Statement5": statement}),
     )
-    entry = _entry(**{CONF_VENUES: ["testvej_1"]})
-    entry.add_to_hass(hass)
+    entry = _registered_entry(hass, **{CONF_VENUES: ["testvej_1"]})
     with patch(INIT_MODULE, return_value=provider):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
