@@ -56,7 +56,7 @@ const STATE_ICON = {
   unknown: "mdi:help-circle-outline",
 };
 
-const CARD_VERSION = "0.4.1";
+const CARD_VERSION = "0.5.0";
 
 /**
  * Styles for the machine dialog, which is mounted on document.body (outside the
@@ -1039,6 +1039,16 @@ class LaundryHubCardEditor extends HTMLElement {
   }
 }
 
+// A stale copy of this file (fetched once, then cached under a URL that never
+// changes) has already claimed the "laundry-hub-card" name, and a custom element
+// cannot be redefined — so a browser that loaded the card before can be stuck on
+// that build forever. The versioned name is always free, so it is registered
+// unconditionally and the dashboard uses it; the plain name stays for new
+// installs and for anyone whose first load is this file.
+const ELEMENT_V2 = "laundry-hub-card-v2";
+if (!customElements.get(ELEMENT_V2)) {
+  customElements.define(ELEMENT_V2, LaundryHubCard);
+}
 if (!customElements.get("laundry-hub-card")) {
   customElements.define("laundry-hub-card", LaundryHubCard);
 }
@@ -1047,10 +1057,11 @@ if (!customElements.get("laundry-hub-card-editor")) {
 }
 
 window.customCards = window.customCards || [];
-if (!window.customCards.some((card) => card.type === "laundry-hub-card")) {
+for (const type of [ELEMENT_V2, "laundry-hub-card"]) {
+  if (window.customCards.some((card) => card.type === type)) continue;
   window.customCards.push({
-    type: "laundry-hub-card",
-    name: "Laundry Hub",
+    type,
+    name: type === ELEMENT_V2 ? "Laundry Hub" : "Laundry Hub (legacy name)",
     description: "Machine board, balance and bookings for a communal laundry room.",
     preview: false,
     documentationURL: "https://github.com/nicki419/ha-laundry",
