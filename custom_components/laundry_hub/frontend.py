@@ -18,13 +18,17 @@ DATA_FRONTEND = f"{DOMAIN}_frontend"
 CARD_FILENAME = "laundry-hub-card.js"
 CARD_PATH = f"/{DOMAIN}/card/{CARD_FILENAME}"
 
-# Frontend modules as (filename, injected). The shared formatter is loaded
-# by its importing cards rather than injected separately.
+# Frontend modules as (filename, injected). Shared utilities are loaded by
+# their importing cards rather than injected separately.
 CARDS: tuple[tuple[str, bool], ...] = (
     ("laundry-hub-card.js", True),
     ("laundry-reservations-card.js", True),
     ("laundry-history-card.js", True),
+    ("laundry-tabs-card.js", True),
+    ("laundry-balance-card.js", True),
+    ("laundry-availability-card.js", True),
     ("laundry-date-time.js", False),
+    ("laundry-card-data.js", False),
 )
 
 

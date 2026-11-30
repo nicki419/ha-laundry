@@ -1,12 +1,4 @@
-"""Consistency tests for the deployed laundry dashboard view.
-
-``docs/home-assistant/laundry-tab-view.yaml`` is exported from the live
-dashboard, so it describes what the HA box actually runs. These tests keep it
-honest: the tab opens with a running summary that expands in place (no second
-tab, no dead-end link), and warnings stay scoped to what they are about.
-
-Nothing here talks to Home Assistant — the file is the contract.
-"""
+"""Contract tests for the checked-in Laundry view and README card YAML."""
 
 from __future__ import annotations
 
@@ -34,35 +26,54 @@ def _cards(view: dict) -> list[dict]:
 
 
 def _hub_cards(view: dict) -> list[dict]:
-    """Return the laundry-hub cards in a view."""
-    return [card for card in _cards(view) if card.get("type") == "custom:laundry-hub-card"]
+    """Return the machine boards inside the laundromat subtabs."""
+    return [
+        card
+        for tab in view["sections"][0]["cards"][0]["tabs"]
+        for card in tab["cards"]
+        if card["type"] == "custom:laundry-hub-card-v2"
+    ]
 
 
-def test_laundry_tab_leads_with_the_running_summary() -> None:
-    """The tab opens with one summary card, not a wall of tiles."""
+def test_first_section_is_one_tabs_card_with_pinned_venue_cards() -> None:
     view = _load()
     assert view["path"] == "laundry"
-    first_card = _cards(view)[0]
-    assert first_card["type"] == "custom:laundry-hub-card", "summary must be the first card"
-    assert first_card["running_only"] is True
+    assert view["type"] == "sections"
+    (tabs_card,) = view["sections"][0]["cards"]
+    assert tabs_card["type"] == "custom:laundry-tabs-card"
+    sonderborg, odense = tabs_card["tabs"]
+    assert [sonderborg["name"], odense["name"]] == ["Sønderborg", "Odense"]
+    assert [card["type"] for card in sonderborg["cards"]] == [
+        "custom:laundry-balance-card-v1",
+        "custom:laundry-hub-card-v2",
+        "custom:laundry-reservations-card-v1",
+        "custom:laundry-history-card-v1",
+    ]
+    for card in sonderborg["cards"][:3]:
+        assert card["venue"] == "ryttervaenget_28"
+    assert sonderborg["cards"][3]["entity"] == "sensor.ryttervaenget_28_next_booking"
+    assert [card["type"] for card in odense["cards"]] == [
+        "custom:laundry-balance-card-v1",
+        "custom:laundry-reservations-card-v1",
+        "custom:laundry-availability-card-v1",
+    ]
+    assert all(card["venue"] == "afd51_bystaevnevej_25_27" for card in odense["cards"])
+    assert odense["cards"][1]["read_only"] is True
 
 
-def test_summary_expands_in_place_instead_of_linking_away() -> None:
-    """No second view: the card grows into the full room on the same screen."""
-    summary = _hub_cards(_load())[0]
-    assert "all_machines_path" not in summary, (
-        "expansion is the behaviour now; a view path would send the user to another tab"
-    )
-    assert not (DOCS / "laundry-machines-view.yaml").exists(), (
-        "the separate All machines view was removed on request"
-    )
+def test_readme_recreates_the_first_section_card_exactly() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    _, example = readme.split("```yaml\ntype: custom:laundry-tabs-card\n", maxsplit=1)
+    card = yaml.safe_load("type: custom:laundry-tabs-card\n" + example.split("```", maxsplit=1)[0])
+    assert card == _load()["sections"][0]["cards"][0]
 
 
-def test_laundry_tab_has_no_single_machine_tiles() -> None:
-    """A per-entity tile list is what made the tab show one machine; it is gone."""
-    types = [card.get("type") for card in _cards(_load())]
-    assert "tile" not in types, "the old single-machine tiles must not come back"
-    assert types.count("custom:laundry-hub-card") == 1
+def test_machine_board_does_not_link_to_another_view_or_use_single_machine_tiles() -> None:
+    view = _load()
+    (board,) = _hub_cards(view)
+    assert "all_machines_path" not in board
+    assert not (DOCS / "laundry-machines-view.yaml").exists()
+    assert "tile" not in [card["type"] for card in _cards(view)]
 
 
 def test_alerts_are_scoped_by_the_machine_key() -> None:

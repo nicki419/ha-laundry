@@ -30,9 +30,10 @@ Home Assistant  ──►  laundry_hub (core)  ──►  provider plugin  ─�
 - **Notifications** — cycle finished, machine became free, booking starting
   soon. Routed to any `notify.*` service, falling back to a persistent
   notification so nothing is silently lost.
-- **Dashboard cards** — the machine board shows live machine status, room
-  alerts and balance; tap a tile for details. Use the separate Laundry
-  Reservations card to book or cancel a reservation.
+- **Dashboard cards** — the machine board shows live machine status and room
+  alerts; tap a tile for details. The separate balance card shows the
+  account balance and current calendar month’s runs. Use the Reservations card
+  to book or cancel where supported.
 - **No server, no cloud account of ours** — the integration talks to the same
   endpoints the vendor app talks to, from Home Assistant.
 
@@ -57,6 +58,63 @@ resources:
   - url: /laundry_hub/laundry-hub-card.js
     type: module
 ```
+
+### Two laundromats in one Laundry view
+
+In the existing `laundry` view, replace `sections[0].cards` with **one** manual
+card using the YAML below. Leave the view path and other sections unchanged.
+The two subtabs are the only room switcher. A standalone machine board with
+several rooms available must set `venue` too; it no longer picks one for you.
+
+```yaml
+type: custom:laundry-tabs-card
+title: Laundry rooms
+default_tab: Sønderborg
+tabs:
+  - name: Sønderborg
+    cards:
+      - type: custom:laundry-balance-card-v1
+        venue: ryttervaenget_28
+        entity: sensor.ryttervaenget_28_next_booking
+      - type: custom:laundry-hub-card-v2
+        venue: ryttervaenget_28
+        title: Ryttervænget 28
+        alerts:
+          - entity: binary_sensor.laundry_water_leak
+            label: Water leak
+            icon: mdi:water-alert
+          - entity: sensor.vask_1_door_open_too_long
+            machine: vask_1
+            label: Door open
+            icon: mdi:door-open
+      - type: custom:laundry-reservations-card-v1
+        venue: ryttervaenget_28
+      - type: custom:laundry-history-card-v1
+        entity: sensor.ryttervaenget_28_next_booking
+  - name: Odense
+    cards:
+      - type: custom:laundry-balance-card-v1
+        venue: afd51_bystaevnevej_25_27
+        entity: sensor.afd51_bystaevnevej_25_27_next_booking
+      - type: custom:laundry-reservations-card-v1
+        venue: afd51_bystaevnevej_25_27
+        read_only: true
+      - type: custom:laundry-availability-card-v1
+        venue: afd51_bystaevnevej_25_27
+        entity: sensor.afd51_bystaevnevej_25_27_next_booking
+```
+
+`default_tab` accepts the tab name or a zero-based index. A remembered tab wins
+on reload, scoped to the dashboard path and card title. Use a unique `storage_key`
+for each container if you reuse the same title on a view.
+
+The balance card accepts `venue`, `entity` (balance or next-booking sensor), or
+`entry_id`; pin the venue or sensor if the entry has several rooms. It reads the
+matching balance sensor and shows only runs in Home Assistant’s current calendar
+month from the up-to-30 runs the provider publishes. There is no month selector;
+`history_periods` are statement totals, not additional runs. Odense’s bookings
+and availability are read-only; “Taken” means not bookable in the portal, not
+necessarily occupied.
 
 ### Personal laundry history (e-vaskeri)
 
@@ -125,7 +183,7 @@ transactions as `history` and the portal's current week as `groups`, a list of
 machine is occupied. The saved portal shows a VASK grid, without a dryer-group
 selector. No separate dryer grid is published without evidence of its calendar.
 Live machine status, per-machine programmes, booking, and cancellation are not
-supported. The existing dashboard cards are unchanged.
+supported. Use the read-only bookings and availability cards shown above.
 
 ## Entities
 

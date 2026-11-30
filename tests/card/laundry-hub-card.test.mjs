@@ -243,6 +243,7 @@ function loadCard(overrides = {}) {
     customElements: {
       get: (name) => tags[name],
       define: (name, klass) => {
+        assert.ok(!Object.values(tags).includes(klass), "the registry forbids reusing a constructor for an alias");
         tags[name] = klass;
       },
     },
@@ -318,8 +319,8 @@ const MULTI_VENUE_STATES = [
   machineSensor(SONDRE, "Sondre Alle 4", "vask_3", "Vask 3", "available"),
 ];
 
-test("renders every machine of the default laundry room", () => {
-  const { card } = renderCard(MULTI_VENUE_STATES);
+test("renders every machine of the pinned laundry room", () => {
+  const { card } = renderCard(MULTI_VENUE_STATES, { venue: NORDRE });
   const html = card.shadowRoot.innerHTML;
   const ids = machineIds(html);
 
@@ -331,38 +332,18 @@ test("renders every machine of the default laundry room", () => {
   assert.ok(html.includes("3 free / 8"), "chip should count the whole room");
 });
 
-test("shows a venue selector and switching rooms swaps the machine list", () => {
+test("an unpinned multi-room board only names the rooms, without a selector", () => {
   const { card } = renderCard(MULTI_VENUE_STATES);
   const html = card.shadowRoot.innerHTML;
-
-  assert.ok(html.includes('class="venue-select"'), "two venues should render a selector");
-  assert.ok(html.includes('value="sondre_alle_4"'));
-
-  const select = card.shadowRoot.querySelector(".venue-select");
-  select.fire("change", { target: { value: SONDRE } });
-  const switched = card.shadowRoot.innerHTML;
-  const ids = machineIds(switched);
-
-  assert.equal(ids.length, 3, `expected 3 machines after switching, got ${ids.length}`);
-  assert.ok(ids.every((id) => ["vask_1", "vask_2", "vask_3"].includes(id)));
-  assert.ok(switched.includes("Sondre Alle 4"));
-  assert.ok(switched.includes('value="sondre_alle_4" selected'));
-  assert.ok(
-    !switched.includes(`data-venue-id="${NORDRE}"`),
-    "inactive room must not leak into the machine grid"
-  );
+  assert.match(html, /Nordre Alle 12 \(nordre_alle_12\)/);
+  assert.match(html, /Sondre Alle 4 \(sondre_alle_4\)/);
+  assert.doesNotMatch(html, /<select\b/);
+  assert.equal(machineIds(html).length, 0);
 });
 
-test("remembers the selected room for the next render", () => {
-  const { card, storage } = renderCard(MULTI_VENUE_STATES);
-  card.shadowRoot.querySelector(".venue-select").fire("change", { target: { value: SONDRE } });
-
-  assert.equal(storage.get("laundry-hub-card.venue"), SONDRE);
-
-  const next = new (card.constructor)();
-  next.setConfig({ type: "custom:laundry-hub-card" });
-  next.hass = makeHass(MULTI_VENUE_STATES);
-  assert.equal(machineIds(next.shadowRoot.innerHTML).length, 3);
+test("account balance and wallet no longer render on the machine board", () => {
+  const { card } = renderCard(MULTI_VENUE_STATES, { venue: NORDRE });
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /125\.50 DKK|mdi:wallet/);
 });
 
 test("single-machine, single-room setup has no selector", () => {
@@ -463,7 +444,7 @@ const MY_RUNS_STATES = MULTI_VENUE_STATES.map(([entityId, state]) => [
 ]);
 
 test("running_only shows just my running machines with an expand button", () => {
-  const { card } = renderCard(MY_RUNS_STATES, { running_only: true });
+  const { card } = renderCard(MY_RUNS_STATES, { venue: NORDRE, running_only: true });
   const html = card.shadowRoot.innerHTML;
   const ids = machineIds(html);
 
@@ -476,7 +457,7 @@ test("running_only shows just my running machines with an expand button", () => 
 });
 
 test("the expand button reveals every machine without leaving the card", () => {
-  const { card } = renderCard(MY_RUNS_STATES, { running_only: true });
+  const { card } = renderCard(MY_RUNS_STATES, { venue: NORDRE, running_only: true });
   assert.equal(machineIds(card.shadowRoot.innerHTML).length, 1);
 
   card.shadowRoot.querySelector("button[data-toggle-all]").fire("click");
@@ -548,7 +529,7 @@ test("upcoming reservations leave no trace on the machine board", () => {
 });
 
 test("washers and dryers are listed as separate groups", () => {
-  const { card } = renderCard(MULTI_VENUE_STATES);
+  const { card } = renderCard(MULTI_VENUE_STATES, { venue: NORDRE });
   const html = card.shadowRoot.innerHTML;
   const washerHeading = html.indexOf("Washers");
   const dryerHeading = html.indexOf("Dryers");
@@ -704,6 +685,7 @@ test("the All machines link navigates to the configured view", () => {
     type: "custom:laundry-hub-card",
     running_only: true,
     all_machines_path: "/lovelace/laundry",
+    venue: NORDRE,
   });
   card.hass = makeHass(MULTI_VENUE_STATES);
 
@@ -729,6 +711,7 @@ test("a running room with nothing running says so instead of looking broken", ()
 
 test("room alerts declared in the config are shown, per-machine ones are not", () => {
   const { card } = renderCard(withAlerts, {
+    venue: NORDRE,
     alerts: [
       { entity: "binary_sensor.laundry_leak", label: "Water leak", icon: "mdi:water-alert" },
     ],
@@ -747,6 +730,7 @@ test("room alerts declared in the config are shown, per-machine ones are not", (
 
 test("a warning that belongs to a machine is drawn on that machine's tile", () => {
   const { card } = renderCard(withAlerts, {
+    venue: NORDRE,
     alerts: [
       {
         entity: `sensor.laundry_${NORDRE}_vask_2_door`,
@@ -767,7 +751,7 @@ test("a warning that belongs to a machine is drawn on that machine's tile", () =
 });
 
 test("out of order shows as a warning on the machine, not as an alerts banner", () => {
-  const { card } = renderCard(MULTI_VENUE_STATES);
+  const { card } = renderCard(MULTI_VENUE_STATES, { venue: NORDRE });
   const html = card.shadowRoot.innerHTML;
   const tileStart = html.indexOf('data-machine-id="vask_5"');
   const tile = html.slice(tileStart, html.indexOf('data-machine-id="vask_6"'));

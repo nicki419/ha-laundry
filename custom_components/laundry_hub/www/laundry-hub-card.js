@@ -1,16 +1,14 @@
 /**
  * Laundry Hub card — dependency-free Lovelace card.
  *
- * Shows one laundry room (or several): machine tiles with live state and a
- * countdown, plus room alerts and the account balance. The tiles open machine
+ * Shows one laundry room: machine tiles with live state and a
+ * countdown, plus room alerts. The tiles open machine
  * details. All data comes from entity attributes published by Laundry Hub.
  *
  * Config:
  *   type: custom:laundry-hub-card
  *   title: Laundry room          (optional)
- *   venue: nordre_alle_12        (optional — pin one room; default: selector
- *                                 across every venue found, remembering the
- *                                 last picked room in localStorage)
+ *   venue: nordre_alle_12        (required when multiple rooms are published)
  *   compact: false               (optional)
  *   running_only: true           (optional — opens as a "running now" summary;
  *                                 the All machines button expands it in place)
@@ -55,7 +53,7 @@ const STATE_ICON = {
   unknown: "mdi:help-circle-outline",
 };
 
-const CARD_VERSION = "0.6.1";
+const CARD_VERSION = "0.7.0";
 
 /**
  * Styles for the machine dialog, which is mounted on document.body (outside the
@@ -98,14 +96,6 @@ const CARD_CSS = `
     color: var(--primary-text-color);
   }
   .chip ha-icon { --mdc-icon-size: 15px; }
-  .venue-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-  .venue-label { font-size: 0.78rem; color: var(--secondary-text-color); }
-  .venue-select {
-    font: inherit; font-size: 0.85rem; padding: 5px 8px; border-radius: 8px;
-    border: 1px solid var(--divider-color, rgba(127,127,127,0.3));
-    background: var(--secondary-background-color, rgba(127,127,127,0.1));
-    color: var(--primary-text-color);
-  }
   .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .machine {
     border: 1px solid var(--divider-color, rgba(127,127,127,0.25));
@@ -160,7 +150,6 @@ class LaundryHubCard extends HTMLElement {
     this._config = {};
     this._signature = null;
     this._timer = undefined;
-    this._selectedVenueId = undefined;
     this._expanded = false;
     this._detail = null;
   }
@@ -174,6 +163,10 @@ class LaundryHubCard extends HTMLElement {
   }
 
   setConfig(config) {
+    if (this._config.venue !== config?.venue) {
+      this._detail = null;
+      this._removeOverlay();
+    }
     this._config = config || {};
     this._signature = null;
     this._render();
@@ -225,12 +218,11 @@ class LaundryHubCard extends HTMLElement {
           name: attrs.venue || attrs.venue_id,
           account: attrs.account || attrs.provider_name,
           machines: new Map(),
-          balance: undefined,
           alerts: [],
         });
       }
       const venue = venues.get(attrs.venue_id);
-      if (attrs.balance_display) venue.balance = attrs.balance_display;
+      if (attrs.venue) venue.name = attrs.venue;
 
       if (!attrs.machine_id) continue;
       // The status sensor is the machine's identity. Other per-machine sensors
@@ -368,32 +360,6 @@ class LaundryHubCard extends HTMLElement {
     return alerts;
   }
 
-  _storedVenue() {
-    try {
-      return window.localStorage.getItem("laundry-hub-card.venue") || undefined;
-    } catch (error) {
-      return undefined;
-    }
-  }
-
-  _activeVenue(venues) {
-    if (!venues.length) return undefined;
-    const wanted = this._selectedVenueId || this._storedVenue();
-    return venues.find((venue) => venue.id === wanted) || venues[0];
-  }
-
-  _selectVenue(venueId) {
-    if (!venueId) return;
-    this._selectedVenueId = venueId;
-    try {
-      window.localStorage.setItem("laundry-hub-card.venue", venueId);
-    } catch (error) {
-      // Private browsing / blocked storage: selection still works for this card.
-    }
-    this._signature = null;
-    this._render();
-  }
-
   _buildSignature() {
     if (!this._hass) return "";
     return this._venues()
@@ -407,7 +373,7 @@ class LaundryHubCard extends HTMLElement {
           )
           .join(",");
         const alerts = (venue.alerts || []).map((alert) => `${alert.entityId}:${alert.state}`).join(",");
-        return `${venue.id}|${venue.balance || ""}|${machines}|${alerts}`;
+        return `${venue.id}|${venue.name}|${machines}|${alerts}`;
       })
       .join(";");
   }
@@ -423,25 +389,28 @@ class LaundryHubCard extends HTMLElement {
     const venues = this._config.venue
       ? allVenues.filter((venue) => venue.id === this._config.venue)
       : allVenues;
-    if (!venues.length) {
+    if (venues.length !== 1) {
+      this._detail = null;
+      this._removeOverlay();
       const message = this._config.venue
         ? `Laundry room “${this._escape(this._config.venue)}” was not found.`
-        : "No Laundry Hub entities found. Set up the integration first.";
+        : venues.length > 1
+          ? `Set the venue in the card configuration. Laundry rooms: ${venues.map(({ name, id }) =>
+            this._escape(name === id ? id : `${name} (${id})`)).join(", ")}.`
+          : "No Laundry Hub entities found. Set up the integration first.";
       this.shadowRoot.innerHTML = `<style>${CARD_CSS}</style><ha-card>
         <div class="empty">${message}</div>
       </ha-card>`;
       return;
     }
-    const venue = this._activeVenue(venues);
+    const [venue] = venues;
     const title = this._config.title || venue.name;
-    const selector = venues.length > 1 ? this._renderVenueSelect(venues, venue) : "";
     this.shadowRoot.innerHTML = `<style>${CARD_CSS}</style>
       <ha-card>
         <div class="header">
           <span class="title">${this._escape(title)}</span>
           <span class="account">${this._escape(venue.account || "")}</span>
         </div>
-        ${selector}
         ${this._renderVenue(venue)}
       </ha-card>`;
     this._bindActions();
@@ -503,20 +472,6 @@ class LaundryHubCard extends HTMLElement {
     }
   }
 
-  _renderVenueSelect(venues, active) {
-    return `<div class="venue-bar">
-        <label class="venue-label" for="venue-select">Laundry room</label>
-        <select id="venue-select" class="venue-select">
-          ${venues
-            .map(
-              (venue) =>
-                `<option value="${this._escape(venue.id)}" ${venue.id === active.id ? "selected" : ""}>${this._escape(venue.name)}</option>`
-            )
-            .join("")}
-        </select>
-      </div>`;
-  }
-
   _renderVenue(venue) {
     const all = [...venue.machines.values()].sort((a, b) => a.name.localeCompare(b.name));
     const runningOnly = Boolean(this._config.running_only) && !this._expanded;
@@ -525,9 +480,6 @@ class LaundryHubCard extends HTMLElement {
       : all;
     const free = all.filter((m) => m.state === "available").length;
     const chips = [];
-    if (venue.balance) {
-      chips.push(`<span class="chip"><ha-icon icon="mdi:wallet"></ha-icon>${this._escape(venue.balance)}</span>`);
-    }
     const running = all.filter((m) => m.state === "running").length;
     chips.push(
       `<span class="chip"><ha-icon icon="mdi:washing-machine"></ha-icon>${free} free / ${all.length}</span>`
@@ -734,10 +686,6 @@ class LaundryHubCard extends HTMLElement {
 
   // -- actions ----------------------------------------------------------
   _bindActions() {
-    const select = this.shadowRoot.querySelector(".venue-select");
-    if (select) {
-      select.addEventListener("change", (event) => this._selectVenue(event.target.value));
-    }
     this.shadowRoot.querySelectorAll("[data-detail]").forEach((tile) => {
       tile.addEventListener("click", () => this._toggleDetail(tile.getAttribute("data-detail")));
     });
@@ -834,26 +782,8 @@ class LaundryHubCardEditor extends HTMLElement {
     this._render();
   }
 
-  set hass(hass) {
-    this._hass = hass;
-    this._render();
-  }
-
-  _venues() {
-    if (!this._hass) return [];
-    const seen = new Map();
-    for (const state of Object.values(this._hass.states)) {
-      const attrs = state.attributes || {};
-      if (attrs.venue_id && attrs.provider && !seen.has(attrs.venue_id)) {
-        seen.set(attrs.venue_id, attrs.venue || attrs.venue_id);
-      }
-    }
-    return [...seen.entries()];
-  }
-
   _render() {
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
-    const venues = this._venues();
     this.shadowRoot.innerHTML = `
       <style>
         .row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
@@ -877,16 +807,8 @@ class LaundryHubCardEditor extends HTMLElement {
         <input id="all-path" type="text" placeholder="/laundry" value="${this._config.all_machines_path || ""}">
       </div>
       <div class="row">
-        <label for="venue">Laundry room</label>
-        <select id="venue">
-          <option value="">All rooms</option>
-          ${venues
-            .map(
-              ([id, name]) =>
-                `<option value="${id}" ${this._config.venue === id ? "selected" : ""}>${name}</option>`
-            )
-            .join("")}
-        </select>
+        <label for="venue">Venue ID (required for multiple rooms)</label>
+        <input id="venue" type="text">
       </div>`;
     this.shadowRoot.querySelector("#running").addEventListener("change", (event) => {
       const next = { ...this._config };
@@ -907,8 +829,10 @@ class LaundryHubCardEditor extends HTMLElement {
     this.shadowRoot.querySelector("#title").addEventListener("change", (event) => {
       this._emit({ ...this._config, title: event.target.value });
     });
-    this.shadowRoot.querySelector("#venue").addEventListener("change", (event) => {
-      const venue = event.target.value;
+    const venueInput = this.shadowRoot.querySelector("#venue");
+    venueInput.value = this._config.venue || "";
+    venueInput.addEventListener("change", (event) => {
+      const venue = event.target.value.trim();
       const next = { ...this._config };
       if (venue) next.venue = venue;
       else delete next.venue;
@@ -935,7 +859,7 @@ if (!customElements.get(ELEMENT_V2)) {
   customElements.define(ELEMENT_V2, LaundryHubCard);
 }
 if (!customElements.get("laundry-hub-card")) {
-  customElements.define("laundry-hub-card", LaundryHubCard);
+  customElements.define("laundry-hub-card", class extends LaundryHubCard {});
 }
 if (!customElements.get("laundry-hub-card-editor")) {
   customElements.define("laundry-hub-card-editor", LaundryHubCardEditor);
@@ -947,7 +871,7 @@ for (const type of [ELEMENT_V2, "laundry-hub-card"]) {
   window.customCards.push({
     type,
     name: type === ELEMENT_V2 ? "Laundry Hub" : "Laundry Hub (legacy name)",
-    description: "Machine board and account balance for a communal laundry room.",
+    description: "Live machine board for a communal laundry room.",
     preview: false,
     documentationURL: "https://github.com/nicki419/ha-laundry",
   });

@@ -1,8 +1,9 @@
 # Laundry tab (home screen dashboard)
 
 The **Laundry** tab lives on the default Overview dashboard of Nick's Home Assistant
-box (`192.168.87.196`), between **Home** and **Climate**. It runs on mock entities so
-it is testable today, before any laundry provider is configured.
+box (`192.168.87.196`), between **Home** and **Climate**. The checked-in view
+uses two configured venues. Its lower history graph and test controls still
+reference mock entities.
 
 - Dashboard: Overview (`lovelace`), **storage mode** — the view is stored in
   `.storage/lovelace.lovelace` and was applied with the websocket command
@@ -21,37 +22,26 @@ it is testable today, before any laundry provider is configured.
 
 ## What the tab shows, top to bottom
 
-| Order | Card | Entities |
-|---|---|---|
-| 1 | Status tile (blue) | `sensor.laundry_wash_1_status` |
-| 2 | Remaining time tile (amber) | `sensor.laundry_wash_1_remaining_time` |
-| 3 | Cycle timing (started / expected finish) | `sensor.laundry_wash_1_start_time`, `sensor.laundry_wash_1_finish_time` |
-| 4 | Alert: water leak, shown only while leaking | `binary_sensor.laundry_water_leak` |
-| 5 | Alert: door left open, shown once the door has stood open past the threshold | `binary_sensor.laundry_door_open_too_long` |
-| 6 | "✅ No alerts." while both alerts are clear | leak + door-open-too-long |
-| 7 | History graph, last 24 h | status, power, remaining time |
-| 8 | Test controls (mock only) | the six `input_*` helpers |
+| Section | Contents |
+|---|---|
+| Laundry rooms | Sønderborg: balance, machine board, reservations, and personal history. Odense: balance, read-only bookings, and the VASK availability grid. |
+| History | Existing mock history graph for the last 24 hours |
+| Test controls | Existing mock helpers |
 
 ## Testing it
 
-1. Open `http://192.168.87.196:8123/lovelace/laundry` (or tap **Laundry** in the tab bar).
-2. **Status**: Test controls → *Laundry test status* → pick `running`, `finished`, …
-   The status tile and the power history line follow (0 W unless `running`, then 1850 W).
-3. **Remaining time**: drag *Laundry test remaining minutes*; the tile and the
-   history line update.
-4. **Timestamps**: set *Laundry test cycle start*; "Started" shows that time and
-   "Expected finish" = start + remaining minutes.
-5. **Leak alert**: toggle *Laundry test water leak* on → the leak card appears
-   immediately; off → it goes and the "✅ No alerts." line returns.
-6. **Door alert**: set *Laundry door alert after* to `0`, then toggle *Laundry test
-   door open* on → the door card appears within a minute (the watchdog runs on a
-   one-minute tick). Door off → the alert clears. With a non-zero threshold the
-   alert only fires once the door has been open that many minutes.
+1. Open `/lovelace/laundry` (or tap **Laundry**).
+2. Switch between **Sønderborg** and **Odense**. Only the active room’s cards
+   should be visible. Refresh and check that the room stays selected.
+3. Check that the Sønderborg machine board opens machine details, and that
+   Odense shows no booking or cancellation controls.
+4. The **Test controls** helpers still drive the mock sensors behind the lower
+   **History** graph; they do not drive the real venue cards.
 
-## Swapping the mocks for real hardware
+## Replacing the remaining mock graph
 
-Once a `laundry_hub` provider (or any washer integration) is configured, replace
-these entities in `laundry-tab-view.yaml` / in the dashboard UI:
+The venue cards already point to real Laundry Hub entities. To swap the mock
+**History** graph for real data, use the relevant entity IDs in the dashboard:
 
 | Mock today | Real equivalent |
 |---|---|
@@ -80,17 +70,12 @@ lost:
 3. Edit dashboard → **⋮ → Raw configuration editor**, paste the entry from
    `laundry-tab-view.yaml` into `views:` (replacing the stub view).
 
-## How the two laundry views fit together
+## How the subtabs fit into the Laundry view
 
-The **Laundry** tab is the landing screen, and it opens with a single card:
-
-- only machines that are *actually running* (plus a `3 running now` /
-  `2 free / 8` summary and the room selector);
-- an **All machines** button that opens the second view, *All machines*
-  (`/lovelace/laundry-machines`), which carries the full board for the room.
-
-Below the summary card the tab keeps history and the mock test controls, so a
-quick check of "is anything free?" costs one glance and nothing else.
+A single `custom:laundry-tabs-card` in the first section hosts the two room
+stacks. Set the machine board’s `venue` in the card config; if more than one
+room exists and no venue is configured, the card lists the rooms without a
+selector. The history graph and mock test controls remain below the stack.
 
 Warnings are scoped, because they answer different questions:
 
@@ -100,13 +85,11 @@ Warnings are scoped, because they answer different questions:
 | Machine fault (`out_of_order`) | the tile's state line | already a per-machine state |
 | Water leak / room-level door | banner at the top of the card | it is a property of the room, not a machine |
 
-Both cards take the same config, so the scoping is decided by the alert entry
-itself:
+The machine board scopes alerts by their config:
 
 ```yaml
-type: custom:laundry-hub-card
-running_only: true                        # landing summary (omit for the full board)
-all_machines_path: /lovelace/laundry-machines
+type: custom:laundry-hub-card-v2
+venue: ryttervaenget_28
 alerts:
   - entity: binary_sensor.laundry_water_leak   # no `machine:` => room banner
     label: Water leak
@@ -117,19 +100,11 @@ alerts:
     icon: mdi:door-open
 ```
 
-Files: [`laundry-tab-view.yaml`](laundry-tab-view.yaml) (landing tab) and
-[`laundry-machines-view.yaml`](laundry-machines-view.yaml) (full board). Both
-are generated from the live dashboard, so they describe what the box actually
-runs rather than an aspiration.
+## The machine board shows every machine in the configured room
 
-## The machine board shows every machine in the room
-
-Section 1 of the view is `custom:laundry-hub-card`, not a set of hand-written
-tiles. The card lists every machine that publishes a status sensor carrying
-`venue_id`, `machine_id`, `kind` and `provider` attributes, and shows a laundry
-room selector when the account sees more than one room (the last picked room is
-remembered in the browser). With the mock package that is 8 machines for Nordre
-Alle 12 and 3 for Sondre Alle 4.
+The card lists machines that publish a status sensor carrying `venue_id`,
+`machine_id`, `kind` and `provider` attributes. It reads a single venue; room
+switching belongs to the enclosing tabs card.
 
 Two consequences worth knowing:
 

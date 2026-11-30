@@ -1,14 +1,6 @@
-# Laundry tab — view definition for the Overview dashboard (storage mode).
-#
-# Mirrors what the HA box runs (applied over the WebSocket API with
-# scripts/ha_lovelace.py); this is the human-readable copy kept in the repo.
-#
-# The tab opens with the running-machine summary. The card expands into the full
-# room on the same screen ("All machines" -> "Running only"); there is no second
-# view and no navigation.
-#
-# Warnings are scoped by the card: room alerts (water leak) render as a banner,
-# alerts carrying `machine: <id>` render as a chip on that machine's tile.
+# Laundry view template for the Overview dashboard (storage mode).
+# Section 0 contains both laundromats; the existing history graph and test
+# controls below it are unchanged. This file does not update a live dashboard.
 
 title: Laundry
 path: laundry
@@ -18,17 +10,41 @@ max_columns: 3
 sections:
 - type: grid
   cards:
-  - type: custom:laundry-hub-card
-    title: Laundry running now
-    running_only: true
-    alerts:
-    - entity: binary_sensor.laundry_water_leak
-      label: Water leak
-      icon: mdi:water-alert
-    - entity: sensor.vask_1_door_open_too_long
-      machine: vask_1
-      label: Door open
-      icon: mdi:door-open
+  - type: custom:laundry-tabs-card
+    title: Laundry rooms
+    default_tab: Sønderborg
+    tabs:
+      - name: Sønderborg
+        cards:
+          - type: custom:laundry-balance-card-v1
+            venue: ryttervaenget_28
+            entity: sensor.ryttervaenget_28_next_booking
+          - type: custom:laundry-hub-card-v2
+            venue: ryttervaenget_28
+            title: Ryttervænget 28
+            alerts:
+              - entity: binary_sensor.laundry_water_leak
+                label: Water leak
+                icon: mdi:water-alert
+              - entity: sensor.vask_1_door_open_too_long
+                machine: vask_1
+                label: Door open
+                icon: mdi:door-open
+          - type: custom:laundry-reservations-card-v1
+            venue: ryttervaenget_28
+          - type: custom:laundry-history-card-v1
+            entity: sensor.ryttervaenget_28_next_booking
+      - name: Odense
+        cards:
+          - type: custom:laundry-balance-card-v1
+            venue: afd51_bystaevnevej_25_27
+            entity: sensor.afd51_bystaevnevej_25_27_next_booking
+          - type: custom:laundry-reservations-card-v1
+            venue: afd51_bystaevnevej_25_27
+            read_only: true
+          - type: custom:laundry-availability-card-v1
+            venue: afd51_bystaevnevej_25_27
+            entity: sensor.afd51_bystaevnevej_25_27_next_booking
 - type: grid
   cards:
   - type: heading

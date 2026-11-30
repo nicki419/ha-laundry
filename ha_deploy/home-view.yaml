@@ -15,6 +15,7 @@
   "cards": [
     {
       "type": "custom:laundry-hub-card",
+      "venue": "ryttervaenget_28",
       "title": "Laundry running now",
       "running_only": true,
       "all_machines_path": "/lovelace/laundry",

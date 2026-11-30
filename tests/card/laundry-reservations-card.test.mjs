@@ -266,6 +266,24 @@ test("upcoming reservations are listed with a cancel button", () => {
 
 const copenhagen = { config: { time_zone: "Europe/Copenhagen" }, locale: { language: "en-GB" } };
 
+test("a read-only venue shows only upcoming bookings, never action controls or machine sections", () => {
+  const venue = "afd51_bystaevnevej_25_27";
+  const id = `sensor.${venue}_next_booking`;
+  const attributes = { provider: "payperwash", entry_id: "odense", venue_id: venue, bookings: [] };
+  const states = { ...baseStates(), [id]: { state: "unknown", attributes } };
+  const config = { venue, read_only: true };
+  const render = () => renderCard(states, config, undefined, copenhagen, "2026-11-30T12:00:00Z")
+    .card.shadowRoot.innerHTML.replace(/<style>[\s\S]*?<\/style>/, "");
+  assert.match(render(), /No upcoming reservations/);
+  assert.doesNotMatch(render(), /class="quota|data-machine|data-cancel|<button\b|<select\b/);
+
+  attributes.bookings.push({ id: "ppw", machine: "VASK", start: "2026-12-01T07:00:00Z",
+    end: "2026-12-01T11:00:00Z", can_cancel: false });
+  const html = render();
+  assert.match(html, /VASK[\s\S]*08:00–12:00/);
+  assert.doesNotMatch(html, /Vaskemaskine 3|class="quota|data-machine|data-cancel|<button\b|<select\b/);
+});
+
 for (const [season, now, date, start, end, expected] of [
   ["winter", "2026-11-30", "2026-12-01", "16:00", "18:00", "Tue 1 Dec 17:00–19:00"],
   ["summer DST", "2026-07-13", "2026-07-14", "15:00", "17:00", "Tue 14 Jul 17:00–19:00"],

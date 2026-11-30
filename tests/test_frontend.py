@@ -43,3 +43,29 @@ async def test_frontend_card_digest_runs_in_executor(hass: HomeAssistant) -> Non
     assert read_threads == hash_threads
     assert read_threads[0] != loop_thread
     add_url.assert_called_once_with(hass, f"{frontend.CARD_PATH}?v={digest}")
+
+
+async def test_subtab_cards_and_shared_modules_are_served(hass: HomeAssistant) -> None:
+    """Inject the three cards, but serve their relative imports only on demand."""
+    http = Mock(async_register_static_paths=AsyncMock())
+    with (
+        patch.object(hass, "http", http, create=True),
+        patch("homeassistant.components.frontend.add_extra_js_url") as add_url,
+    ):
+        await frontend.async_register_frontend(hass)
+    urls = {call.args[1] for call in add_url.call_args_list}
+    view = http.register_view.call_args.args[0]
+    request = Mock(app={"hass": hass})
+    expected = {
+        "laundry-tabs-card.js": True,
+        "laundry-balance-card.js": True,
+        "laundry-availability-card.js": True,
+        "laundry-card-data.js": False,
+        "laundry-date-time.js": False,
+    }
+    for name, injected in expected.items():
+        response = await view.get(request, name)
+        assert response.content_type == "text/javascript"
+        assert "no-store" in response.headers["Cache-Control"]
+        digest = sha256(response.body).hexdigest()[:10]
+        assert (f"/laundry_hub/card/{name}?v={digest}" in urls) is injected

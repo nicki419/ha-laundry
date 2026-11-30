@@ -27,12 +27,13 @@
  *   title: Reservations            (optional)
  *   venue: ryttervaenget_28        (optional — defaults to the first venue)
  *   entry_id: <config entry id>    (optional — for multi-account setups)
+ *   read_only: true               (optional — only show upcoming bookings)
  *   max_reservations: 5            (optional — how many upcoming to list)
  */
 
 import { calendarDayKey, dateTimeSettings, laundryDateTime } from "./laundry-date-time.js";
 
-const CARD_VERSION = "0.2.0";
+const CARD_VERSION = "0.2.1";
 
 const CARD_CSS = `
   :host { display: block; }
@@ -276,6 +277,7 @@ class LaundryReservationsCard extends HTMLElement {
 
     const title = this._config.title || "Reservations";
     const reservations = this._reservations(venue).slice(0, num(this._config.max_reservations) || 5);
+    const readOnly = this._config.read_only === true;
 
     this.shadowRoot.innerHTML = `<style>${CARD_CSS}</style>
       <ha-card>
@@ -283,22 +285,22 @@ class LaundryReservationsCard extends HTMLElement {
           <span class="title">${this._escape(title)}</span>
           <span class="account">${this._escape(venue.account || venue.name)}</span>
         </div>
-        ${venue.free !== undefined && venue.total !== undefined
+        ${!readOnly && venue.free !== undefined && venue.total !== undefined
           ? `<div class="chips">${this._chip("mdi:washing-machine", `${venue.free} free / ${venue.total}`)}</div>`
           : ""}
-        ${this._renderReservations(reservations)}
-        ${this._renderQuotas(venue)}
+        ${this._renderReservations(reservations, readOnly)}
+        ${readOnly ? "" : this._renderQuotas(venue)}
         ${this._message ? `<div role="status" class="message${this._success ? " success" : ""}">${this._escape(this._message)}</div>` : ""}
         <div class="foot">Laundry Hub ${CARD_VERSION}</div>
       </ha-card>`;
-    this._bindActions(venue);
+    if (!readOnly) this._bindActions(venue);
   }
 
   _chip(icon, text) {
     return `<span class="chip"><ha-icon icon="${icon}"></ha-icon>${this._escape(text)}</span>`;
   }
 
-  _renderReservations(reservations) {
+  _renderReservations(reservations, readOnly) {
     if (!reservations.length) {
       return `<div class="section-title">Upcoming</div>
         <div class="empty">No upcoming reservations.</div>`;
@@ -314,12 +316,12 @@ class LaundryReservationsCard extends HTMLElement {
               <span class="reservation-machine">${this._escape(booking.machine || "Reservation")}</span>
               <span class="reservation-when">${this._escape(formatWhen(dates, booking.start, booking.end))}${active ? " · now" : ""}</span>
             </div>
-            <button class="action danger" data-cancel="${this._escape(booking.id)}"
+            ${readOnly ? "" : `<button class="action danger" data-cancel="${this._escape(booking.id)}"
               data-venue="${this._escape(booking.venueId)}"
               data-entry="${this._escape(booking.entryId || "")}"
               title="${booking.can_cancel === false ? "This reservation cannot be cancelled" : "Cancel this reservation"}"
-              ${booking.can_cancel === false || this._busy ? "disabled" : ""}>Cancel</button>
-          </div>${booking.can_cancel === false ? '<div class="reservation-note">The laundry does not allow this one to be cancelled.</div>' : ""}`;
+              ${booking.can_cancel === false || this._busy ? "disabled" : ""}>Cancel</button>`}
+          </div>${!readOnly && booking.can_cancel === false ? '<div class="reservation-note">The laundry does not allow this one to be cancelled.</div>' : ""}`;
         })
         .join("")}`;
   }
