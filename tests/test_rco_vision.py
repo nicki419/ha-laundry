@@ -16,6 +16,7 @@ from custom_components.laundry_hub.provider import (
     MachineKind,
     MachineState,
 )
+from custom_components.laundry_hub.providers import rco_vision
 from custom_components.laundry_hub.providers.rco_vision import (
     ENDPOINT_SUFFIX,
     SOAP_NAMESPACE,
@@ -29,6 +30,18 @@ BASE = {
     "timezone": "Europe/Copenhagen",
 }
 CPH = ZoneInfo("Europe/Copenhagen")
+# The RCO fixtures are recorded wall-clock snapshots (system date 2026-11-30
+# 09:15 Copenhagen). Tests that look at "time left" must pin now() to that
+# moment, otherwise they start failing once the fixture times are in the past.
+FIXTURE_NOW = datetime(2026, 11, 30, 9, 15, tzinfo=CPH).astimezone(UTC)
+
+
+class _FixtureClock(datetime):
+    """``datetime`` whose ``now()`` is pinned to the fixture's system date."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return FIXTURE_NOW if tz is None else FIXTURE_NOW.astimezone(tz)
 
 
 def _provider(**overrides):
@@ -136,8 +149,11 @@ async def test_missing_password_fails_early() -> None:
 
 
 # -- snapshot ------------------------------------------------------------
-async def test_snapshot_maps_machines_venues_and_balance() -> None:
+async def test_snapshot_maps_machines_venues_and_balance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A full poll produces normalised venues, machines, balance and bookings."""
+    monkeypatch.setattr(rco_vision, "datetime", _FixtureClock)
     provider = _provider()
     await provider.async_connect()
     snapshot = await provider.async_fetch_snapshot()
@@ -154,6 +170,7 @@ async def test_snapshot_maps_machines_venues_and_balance() -> None:
     vask = next(m for m in machines if m.name == "Vask 1")
     assert vask.kind is MachineKind.WASHER
     assert vask.remaining is not None
+    assert vask.remaining == timedelta(minutes=75)
     # Vendor time is venue-local; the model stores UTC.
     expected = datetime(2026, 11, 30, 10, 30, tzinfo=CPH).astimezone(UTC)
     assert vask.available_at == expected
