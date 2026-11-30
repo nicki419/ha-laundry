@@ -5,8 +5,7 @@
  *
  *  - the top block lists the account's upcoming reservations, each with a
  *    Cancel button;
- *  - info chips summarise balance, free machines and how many reservations are
- *    left;
+ *  - info chips summarise balance and free machines;
  *  - below that, every reservation *quota* the provider reports ("Vaskemaskine
  *    2 - 6 — 2 left") gets its own section, and picking a machine inside it
  *    shows the bookable slots for that machine.
@@ -296,7 +295,6 @@ class LaundryReservationsCard extends HTMLElement {
 
     const title = this._config.title || "Reservations";
     const reservations = this._reservations(venue).slice(0, num(this._config.max_reservations) || 5);
-    const quotaLeft = [...venue.quotas.values()].filter((q) => q.remaining !== undefined);
 
     this.shadowRoot.innerHTML = `<style>${CARD_CSS}</style>
       <ha-card>
@@ -309,9 +307,6 @@ class LaundryReservationsCard extends HTMLElement {
           ${venue.free !== undefined && venue.total !== undefined
             ? this._chip("mdi:washing-machine", `${venue.free} free / ${venue.total}`)
             : ""}
-          ${quotaLeft.map((quota) =>
-            this._chip("mdi:calendar-check", `${quota.label}: ${quota.remaining} left`)
-          ).join("")}
         </div>
         ${this._renderReservations(reservations)}
         ${this._renderQuotas(venue)}

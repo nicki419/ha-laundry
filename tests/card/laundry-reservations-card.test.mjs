@@ -257,23 +257,25 @@ test("upcoming reservations are listed with a cancel button", () => {
   assert.ok(/data-cancel="res-2"[^>]*disabled/.test(html), "a reservation that cannot be cancelled is disabled");
 });
 
-test("chips show balance, free machines and every quota", () => {
+test("quota counts appear in section headers, not in the chip row", () => {
   const { card } = renderCard();
   const html = card.shadowRoot.innerHTML;
-  assert.ok(html.includes("-12.00 DKK"), "balance chip");
-  assert.ok(html.includes("9 free / 11"), "free machines chip");
-  assert.ok(html.includes("Vaskemaskine 2 - 6: 2 left"), "quota chip");
-  assert.ok(html.includes("Vaskemaskine 7: 0 left"), "second quota chip");
+  const [, chips] = html.match(/<div class="chips">([\s\S]*?)<\/div>/);
+  assert.match(chips, /-12\.00 DKK/, "balance chip");
+  assert.match(chips, /9 free \/ 11/, "free machines chip");
+  assert.doesNotMatch(chips, /Vaskemaskine 2 - 6|Vaskemaskine 7/);
+  assert.equal([...chips.matchAll(/class="chip"/g)].length, 2, "only two chips");
+
+  const headers = [...html.matchAll(/<div class="quota-head">([\s\S]*?)<\/div>/g)];
+  assert.equal(headers.length, 2);
+  assert.match(headers[0][1], /Vaskemaskine 2 - 6<\/span>\s+<span[^>]*>2 reservations left<\/span>/);
+  assert.match(headers[1][1], /Vaskemaskine 7<\/span>\s+<span[^>]*>No reservations left<\/span>/);
 });
 
 test("each quota is its own section with its own machines", () => {
   const { card } = renderCard();
   const html = card.shadowRoot.innerHTML;
-  assert.equal((html.match(/class="quota"/g) || []).length, 2, "two quota sections");
-  assert.ok(html.includes("2 reservations left"), "quota text");
-  assert.ok(html.includes("No reservations left"), "an exhausted quota says so");
-  // Machines are grouped under their quota, not in one flat list. Locate the
-  // section containers themselves (the chips above also mention the labels).
+  // Machines are grouped under their quota, not in one flat list.
   const sections = [...html.matchAll(/<div class="quota">/g)].map((match) => match.index);
   const [firstQuota, secondQuota] = sections;
   assert.equal(sections.length, 2, "two sections found");
@@ -287,8 +289,7 @@ test("one remaining reservation uses the singular", () => {
   const states = baseStates();
   states["sensor.ryttervaenget_28_vaskemaskine_2_6_reservations_left"].state = "1";
   const { card } = renderCard(states);
-  assert.match(card.shadowRoot.innerHTML, /Vaskemaskine 2 - 6: 1 left/);
-  assert.match(card.shadowRoot.innerHTML, /1 reservation left/);
+  assert.match(card.shadowRoot.innerHTML, /Vaskemaskine 2 - 6<\/span>\s+<span[^>]*>1 reservation left<\/span>/);
 });
 
 test("machine click opens one body overlay; slots never appear inline", async () => {
