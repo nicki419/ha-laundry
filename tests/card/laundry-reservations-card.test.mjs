@@ -260,16 +260,26 @@ test("upcoming reservations are listed with a cancel button", () => {
 test("quota counts appear in section headers, not in the chip row", () => {
   const { card } = renderCard();
   const html = card.shadowRoot.innerHTML;
+  assert.doesNotMatch(html, /DKK|kr\.|,-/, "no currency anywhere on the card");
+  assert.doesNotMatch(html, /Saldo/i, "no balance label anywhere on the card");
   const [, chips] = html.match(/<div class="chips">([\s\S]*?)<\/div>/);
-  assert.match(chips, /-12\.00 DKK/, "balance chip");
   assert.match(chips, /9 free \/ 11/, "free machines chip");
   assert.doesNotMatch(chips, /Vaskemaskine 2 - 6|Vaskemaskine 7/);
-  assert.equal([...chips.matchAll(/class="chip"/g)].length, 2, "only two chips");
+  assert.equal([...chips.matchAll(/class="chip"/g)].length, 1, "only the free machines chip");
 
   const headers = [...html.matchAll(/<div class="quota-head">([\s\S]*?)<\/div>/g)];
   assert.equal(headers.length, 2);
   assert.match(headers[0][1], /Vaskemaskine 2 - 6<\/span>\s+<span[^>]*>2 reservations left<\/span>/);
   assert.match(headers[1][1], /Vaskemaskine 7<\/span>\s+<span[^>]*>No reservations left<\/span>/);
+});
+
+test("omits the chip row when either machine count is missing", () => {
+  for (const suffix of ["available_machines", "machines"]) {
+    const states = baseStates();
+    delete states[`sensor.${VENUE}_${suffix}`];
+    const { card } = renderCard(states);
+    assert.doesNotMatch(card.shadowRoot.innerHTML, /class="chips"/, `missing ${suffix}`);
+  }
 });
 
 test("each quota is its own section with its own machines", () => {

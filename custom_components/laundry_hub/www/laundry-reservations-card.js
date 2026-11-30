@@ -5,7 +5,7 @@
  *
  *  - the top block lists the account's upcoming reservations, each with a
  *    Cancel button;
- *  - info chips summarise balance and free machines;
+ *  - an info chip shows the number of free machines when counts are available;
  *  - below that, every reservation *quota* the provider reports ("Vaskemaskine
  *    2 - 6 — 2 left") gets its own section, and picking a machine inside it
  *    shows the bookable slots for that machine.
@@ -20,7 +20,6 @@
  *
  *  sensor.<venue>_<machine>_status              machine state and booking capability
  *  sensor.<venue>_<category>_reservations_left  one quota (scope, machine_ids)
- *  sensor.<venue>_balance                       account balance
  *  sensor.<venue>_next_booking / _available_machines / _machines
  *
  * Config:
@@ -207,7 +206,6 @@ class LaundryReservationsCard extends HTMLElement {
           entryId: attrs.entry_id,
           machines: new Map(),
           quotas: new Map(),
-          balance: undefined,
           free: undefined,
           total: undefined,
         });
@@ -232,8 +230,6 @@ class LaundryReservationsCard extends HTMLElement {
           enabled: attrs.enabled !== false,
           machineIds: Array.isArray(attrs.machine_ids) ? attrs.machine_ids : [],
         });
-      } else if (entityId.endsWith("_balance")) {
-        venue.balance = attrs.balance_display || state.state;
       } else if (entityId.endsWith("_available_machines")) {
         venue.free = num(state.state);
       } else if (entityId.endsWith("_machines")) {
@@ -302,12 +298,9 @@ class LaundryReservationsCard extends HTMLElement {
           <span class="title">${this._escape(title)}</span>
           <span class="account">${this._escape(venue.account || venue.name)}</span>
         </div>
-        <div class="chips">
-          ${venue.balance ? this._chip("mdi:wallet", venue.balance) : ""}
-          ${venue.free !== undefined && venue.total !== undefined
-            ? this._chip("mdi:washing-machine", `${venue.free} free / ${venue.total}`)
-            : ""}
-        </div>
+        ${venue.free !== undefined && venue.total !== undefined
+          ? `<div class="chips">${this._chip("mdi:washing-machine", `${venue.free} free / ${venue.total}`)}</div>`
+          : ""}
         ${this._renderReservations(reservations)}
         ${this._renderQuotas(venue)}
         ${this._message ? `<div role="status" class="message${this._success ? " success" : ""}">${this._escape(this._message)}</div>` : ""}
