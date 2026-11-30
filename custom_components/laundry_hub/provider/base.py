@@ -276,6 +276,18 @@ class LaundryConnectionError(LaundryError):
     """The provider could not be reached."""
 
 
+class LaundryHTTPResponseError(LaundryConnectionError):
+    """The provider returned an unsuccessful status or an unusable body."""
+
+    def __init__(self, endpoint: str, reason: str, status: int, *, safe_body: str) -> None:
+        """Include a bounded preview; callers must redact credentials first."""
+        self.status = status
+        preview = safe_body[:120]
+        if len(safe_body) > len(preview):
+            preview += "…"
+        super().__init__(f"{endpoint} {reason} (HTTP {status}); body={preview!r}")
+
+
 class LaundryAuthError(LaundryError):
     """Credentials were rejected or the session expired."""
 

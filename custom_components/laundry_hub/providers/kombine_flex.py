@@ -28,8 +28,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from html import escape
 from typing import Any, ClassVar
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, quote_plus, urlencode, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..provider.base import (
@@ -39,6 +40,7 @@ from ..provider.base import (
     LaundryAuthError,
     LaundryBookingError,
     LaundryConnectionError,
+    LaundryHTTPResponseError,
     LaundryNotFoundError,
     LaundryProvider,
     Machine,
@@ -306,31 +308,46 @@ class KombineFlexProvider(LaundryProvider):
             "Connection": "close",
             "User-Agent": "LaundryHub/0.1 (+Home Assistant)",
         }
-        # The live server occasionally returns an empty HTTP 200 on account reads.
-        # Retry those once; never replay a request carrying an action session.
-        text = ""
-        for attempt in range(2):
+        # Only replay account reads. Explicit session overrides can be single-use
+        # booking/cancellation tokens, even though the vendor uses GET for them.
+        backoffs = (0.5, 1.5) if session is None and action_result is None else ()
+        payload: Any = None
+        for delay in (*backoffs, None):
             url = self.build_url(endpoint, session=session, **params)
             try:
                 response = await self.session.get(url, headers=headers)
                 status = getattr(response, "status", 200)
-                text = await response.text() if status < 400 else ""
+                try:
+                    text = await response.text()
+                except UnicodeError:
+                    text = ""
             except Exception as err:
                 # Client exceptions can include the URL, which contains credentials.
                 raise LaundryConnectionError(
                     f"{endpoint}: cannot reach {urlparse(url).netloc} ({type(err).__name__})"
                 ) from None
+
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                invalid_json = True
+            else:
+                invalid_json = False
+            if delay is not None and (500 <= status < 600 or invalid_json):
+                await sleep(delay)
+                continue
             if status >= 400:
-                raise LaundryConnectionError(f"{endpoint} failed with HTTP {status}")
-            if text.strip() or attempt or session is not None or action_result is not None:
+                reason = "failed"
+            elif invalid_json:
+                reason = "returned invalid JSON"
+            elif not isinstance(payload, dict):
+                reason = "returned an unexpected payload"
+            else:
                 break
-            await sleep(1)
-        try:
-            payload = json.loads(text)
-        except json.JSONDecodeError as err:
-            raise LaundryConnectionError(f"{endpoint} returned invalid JSON: {err}") from None
-        if not isinstance(payload, dict):
-            raise LaundryConnectionError(f"{endpoint} returned an unexpected payload")
+            safe_body = _redact_response_body(
+                text, self._session_id, session, params.get("password"), params.get("username")
+            )
+            raise LaundryHTTPResponseError(endpoint, reason, status, safe_body=safe_body)
         if action_result is not None:
             code = str(payload.get("Return", payload.get("return", "")))
             if code == str(action_result):
@@ -1533,6 +1550,32 @@ def _ui_rows(
             item = row.get(key)
             if isinstance(item, Mapping):
                 yield section, item
+
+
+def _redact_response_body(body: str, *secrets: str | None) -> str:
+    """Hide echoed credentials and session fields before taking an error preview."""
+    body = re.sub(
+        r'(?i)("session"\s*:\s*)(?:(?:"(?:\\.|[^"\\])*(?:"|$))|(?:\[[^\]]*(?:\]|$))|[^,}\s]+)',
+        r'\1"[redacted]"',
+        body,
+    )
+    body = re.sub(r"(?i)(\bsession=)[^\s&<>\"']+", r"\1[redacted]", body)
+    variants = {
+        variant
+        for secret in secrets
+        if secret
+        for variant in (
+            secret,
+            quote(secret, safe=""),
+            quote_plus(secret),
+            escape(secret),
+            json.dumps(secret)[1:-1],
+        )
+    }
+    if variants:
+        pattern = "|".join(re.escape(value) for value in sorted(variants, key=len, reverse=True))
+        body = re.sub(pattern, "[redacted]", body)
+    return body
 
 
 def _action_session(value: Any) -> str | None:

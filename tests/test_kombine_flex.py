@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+from urllib.parse import parse_qs, quote_plus, urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -20,6 +21,7 @@ from support import FakeResponse, FakeSession, kombine_session, load_json
 from custom_components.laundry_hub.provider import (
     LaundryAuthError,
     LaundryBookingError,
+    LaundryConnectionError,
     LaundryNotFoundError,
     Machine,
     MachineKind,
@@ -46,6 +48,27 @@ def _provider(**overrides) -> KombineFlexProvider:
 
 def _operations(session: FakeSession) -> list[str]:
     return [call["url"].split("?")[0].rstrip("/").rsplit("/", 1)[-1] for call in session.calls]
+
+
+@pytest.mark.parametrize("session_value", ['"newly-issued-token"', '["newly-issued-token"]'])
+async def test_failed_action_is_not_replayed_or_logged_with_tokens(session_value: str) -> None:
+    """An ambiguous response must not trigger a second booking attempt."""
+    token = "action+token/1"
+    encoded = quote_plus(token)
+    body = f'{{"error": "Temporary failure: {encoded}", "Session": {session_value}}}'
+    session = FakeSession(responses={"User/BookingMore4": body}, status=503)
+    provider = KombineFlexProvider(CONFIG, session=session)
+    with (
+        patch("custom_components.laundry_hub.providers.kombine_flex.sleep") as delay,
+        pytest.raises(LaundryConnectionError) as raised,
+    ):
+        await provider._get("User/BookingMore4", session=token, action_result=106)
+    delay.assert_not_awaited()
+    assert _operations(session) == ["BookingMore4"]
+    message = str(raised.value)
+    assert "User/BookingMore4 failed (HTTP 503); body=" in message
+    assert "Temporary failure: [redacted]" in message
+    assert token not in message and encoded not in message and "newly-issued-token" not in message
 
 
 # -- URL construction ----------------------------------------------------

@@ -18,12 +18,13 @@ DATA_FRONTEND = f"{DOMAIN}_frontend"
 CARD_FILENAME = "laundry-hub-card.js"
 CARD_PATH = f"/{DOMAIN}/card/{CARD_FILENAME}"
 
-# Every card the integration ships, as (filename, injected). Injected cards are
-# added to every frontend page; the others are served for dashboards to load.
+# Frontend modules as (filename, injected). The shared formatter is loaded
+# by its importing cards rather than injected separately.
 CARDS: tuple[tuple[str, bool], ...] = (
     ("laundry-hub-card.js", True),
     ("laundry-reservations-card.js", True),
     ("laundry-history-card.js", True),
+    ("laundry-date-time.js", False),
 )
 
 
@@ -60,6 +61,11 @@ class LaundryCardView(HomeAssistantView):
                 "Pragma": "no-cache",
             },
         )
+
+
+def _card_digest(card: Path) -> str:
+    """Read and hash a card in the executor."""
+    return hashlib.sha256(card.read_bytes()).hexdigest()[:10]
 
 
 async def async_register_frontend(hass: HomeAssistant) -> None:
@@ -99,7 +105,7 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
             if card is None:
                 _LOGGER.warning("Card file %s is missing; skipping it", name)
                 continue
-            digest = hashlib.sha256(card.read_bytes()).hexdigest()[:10]
+            digest = await hass.async_add_executor_job(_card_digest, card)
             if injected:
                 add_extra_js_url(hass, f"/{DOMAIN}/card/{name}?v={digest}")
             _LOGGER.debug("Laundry Hub card %s served (v=%s)", name, digest)

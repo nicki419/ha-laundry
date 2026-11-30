@@ -76,7 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -
     coordinator = LaundryHubCoordinator(hass, entry, provider)
     try:
         await coordinator.async_config_entry_first_refresh()
-    except ConfigEntryAuthFailed:
+    except (ConfigEntryAuthFailed, ConfigEntryNotReady):
         raise
     except Exception as err:
         raise ConfigEntryNotReady(f"{entry.title}: {err}") from err

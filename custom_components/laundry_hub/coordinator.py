@@ -9,7 +9,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -72,8 +72,14 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
         self._announced_reservations: set[str] = set()
 
     # -- polling ---------------------------------------------------------
+    async def async_config_entry_first_refresh(self) -> None:
+        """Require a successful snapshot before setup can forward the entity platforms."""
+        await super().async_config_entry_first_refresh()
+        if not self.last_update_success or self.data is None:
+            raise ConfigEntryNotReady(f"{self.entry.title}: no initial laundry snapshot")
+
     async def _async_update_data(self) -> Snapshot:
-        """Fetch one snapshot, translating provider errors for Home Assistant."""
+        """Raise update errors so HA retries setup or keeps the last good data."""
         try:
             snapshot = await self.provider.async_fetch_snapshot()
         except LaundryAuthError as err:

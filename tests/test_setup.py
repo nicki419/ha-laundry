@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
 import voluptuous as vol
 from fake_provider import FakeProvider
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from support import kombine_session, load_json
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from support import FakeResponse, kombine_session, load_json
 
+from custom_components.laundry_hub import async_setup_entry
 from custom_components.laundry_hub.const import (
     CONF_CREDENTIALS,
     CONF_PROVIDER,
@@ -150,6 +153,132 @@ async def test_refresh_service(hass: HomeAssistant, provider: FakeProvider) -> N
     await hass.services.async_call(DOMAIN, "refresh", {}, blocking=True)
     await hass.async_block_till_done()
     assert calls >= 1
+
+
+@pytest.fixture
+def kombine_live():
+    """Serve fixture snapshots, allowing a sequence of bad Live5 replies."""
+    session_token = "fixture-account-token"
+    session = kombine_session()
+    get = session.get
+    replies = []
+
+    async def get_with_live_replies(url, **kwargs):
+        response = await get(url, **kwargs)
+        if "/Location/Live5/" in url and replies:
+            return replies.pop(0)
+        return response
+
+    session.get = get_with_live_replies
+    provider = KombineFlexProvider({"session": session_token}, session=session)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Kombine laundry",
+        data={CONF_PROVIDER: "kombine_flex"},
+    )
+    return entry, provider, replies, session_token
+
+
+async def test_bad_first_live_refresh_enters_setup_retry(hass, kombine_live, caplog):
+    """An exhausted HTML/empty response leaves setup pending until HA retries."""
+    entry, provider, replies, token = kombine_live
+    html = f"<html>Try again later. session={token}</html>" + "x" * 120 + "outside-preview"
+    replies.extend([FakeResponse(""), FakeResponse(html), FakeResponse(html)])
+    entry.add_to_hass(hass)
+    with (
+        patch(INIT_MODULE, return_value=provider),
+        patch("custom_components.laundry_hub.providers.kombine_flex.sleep") as delay,
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+        assert not hasattr(entry, "runtime_data")
+        assert not er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        assert not hass.services.has_service(DOMAIN, "refresh")
+        assert "Location/Live5 returned invalid JSON (HTTP 200); body=" in caplog.text
+        assert "<html>Try again later." in caplog.text
+        assert token not in caplog.text
+        assert "outside-preview" not in caplog.text
+        assert delay.await_args_list == [call(0.5), call(1.5)]
+        assert not replies
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.state is ConfigEntryState.LOADED
+        assert er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [FakeResponse("<html>Temporary</html>"), FakeResponse({"Return": 100}, status=503)],
+)
+async def test_second_live_attempt_completes_setup(hass, kombine_live, bad_reply):
+    """A transient non-JSON or 5xx read recovers before HA needs to retry setup."""
+    entry, provider, replies, _ = kombine_live
+    replies.append(bad_reply)
+    entry.add_to_hass(hass)
+    with (
+        patch(INIT_MODULE, return_value=provider),
+        patch("custom_components.laundry_hub.providers.kombine_flex.sleep") as delay,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    delay.assert_awaited_once_with(0.5)
+    assert entry.state is ConfigEntryState.LOADED
+    assert er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+
+
+async def test_setup_propagates_first_refresh_not_ready(hass, provider):
+    """The integration doesn't replace the coordinator's setup retry exception."""
+    error = ConfigEntryNotReady("try again", translation_key="unavailable")
+    with (
+        patch(INIT_MODULE, return_value=provider),
+        patch("custom_components.laundry_hub.LaundryHubCoordinator") as coordinator,
+    ):
+        coordinator.return_value.async_config_entry_first_refresh = AsyncMock(side_effect=error)
+        with pytest.raises(ConfigEntryNotReady) as raised:
+            await async_setup_entry(hass, _entry())
+    assert raised.value is error
+
+
+async def test_setup_without_initial_snapshot_waits_for_retry(hass, provider):
+    """Even a first-refresh helper returning without data cannot start the platforms."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    with (
+        patch(INIT_MODULE, return_value=provider),
+        patch.object(DataUpdateCoordinator, "async_config_entry_first_refresh"),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert not er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+
+
+async def test_bad_later_live_refresh_keeps_entities_and_last_snapshot(hass, kombine_live):
+    """An outage marks entities unavailable without deleting them or clearing data."""
+    entry, provider, replies, _ = kombine_live
+    entry.add_to_hass(hass)
+    with patch(INIT_MODULE, return_value=provider):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    coordinator = entry.runtime_data.coordinator
+    snapshot = coordinator.data
+    status_id = _entity_id(hass, entry, "testvej_1_tok-wash-1_status")
+    assert hass.states.get(status_id).state != STATE_UNAVAILABLE
+
+    replies.extend([FakeResponse("", status=503)] * 3)
+    with patch("custom_components.laundry_hub.providers.kombine_flex.sleep"):
+        await coordinator.async_refresh()
+    assert coordinator.data is snapshot
+    assert coordinator.last_update_success is False
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(status_id).state == STATE_UNAVAILABLE
+    assert _entity_id(hass, entry, "testvej_1_tok-wash-1_status") == status_id
+    assert not replies
+
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is True
+    assert hass.states.get(status_id).state != STATE_UNAVAILABLE
 
 
 async def test_next_booking_sensor_publishes_bounded_personal_history(hass: HomeAssistant) -> None:
