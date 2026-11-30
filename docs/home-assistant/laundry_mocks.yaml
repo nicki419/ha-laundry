@@ -1,0 +1,154 @@
+# Laundry tab mocks — test-only stand-ins for the Laundry dashboard view.
+#
+# Why: no laundry_hub provider is configured on this HA instance yet, so the
+# Laundry view binds to these template sensors instead of real machine entities.
+# They follow the laundry_hub entity naming (sensor.<venue>_<machine>_*) so the
+# swap is a one-line-per-card edit:
+#
+#   sensor.laundry_wash_1_status          -> sensor.<venue>_<machine>_status
+#   sensor.laundry_wash_1_remaining_time  -> sensor.<venue>_<machine>_remaining_time
+#   sensor.laundry_wash_1_start_time      -> input_datetime / sensor from your machine
+#   sensor.laundry_wash_1_finish_time     -> sensor.<venue>_<machine>_finish_time
+#   sensor.laundry_wash_1_power           -> sensor.<machine>_power (real plug)
+#   binary_sensor.laundry_wash_1_in_use   -> binary_sensor.<venue>_<machine>_in_use
+#   binary_sensor.laundry_water_leak      -> your leak sensor
+#   binary_sensor.laundry_door            -> your door sensor
+#   binary_sensor.laundry_door_open_too_long -> keep: same template, real door fed in
+#
+# The input_* helpers below are the test controls (Laundry tab -> "Test controls").
+# Delete this file and its `homeassistant: packages:` entry once real hardware is in.
+# Full design record: docs/home-assistant/laundry-tab-spec.md in the ha-laundry repo.
+
+input_select:
+  laundry_test_status:
+    name: Laundry test status
+    options:
+      - available
+      - running
+      - finished
+      - out_of_order
+    icon: mdi:washing-machine
+
+input_number:
+  laundry_test_remaining_minutes:
+    name: Laundry test remaining minutes
+    min: 0
+    max: 180
+    step: 5
+    unit_of_measurement: min
+    icon: mdi:timer-sand
+    mode: slider
+
+  # How long the door may stand open before the "door left open" alert fires.
+  # Set it to 0 while testing to make the alert trip immediately.
+  laundry_door_alert_minutes:
+    name: Laundry door alert after
+    min: 0
+    max: 120
+    step: 1
+    unit_of_measurement: min
+    icon: mdi:door-open
+    mode: box
+    initial: 5
+
+input_datetime:
+  laundry_test_start_time:
+    name: Laundry test cycle start
+    has_date: true
+    has_time: true
+    icon: mdi:calendar-clock
+
+input_boolean:
+  laundry_test_leak:
+    name: Laundry test water leak
+    icon: mdi:water-alert
+  laundry_test_door_open:
+    name: Laundry test door open
+    icon: mdi:door-open
+
+template:
+  - sensor:
+      - name: Laundry Wash 1 Status
+        unique_id: laundry_mock_wash_1_status
+        icon: mdi:washing-machine
+        state: "{{ states('input_select.laundry_test_status') }}"
+
+      - name: Laundry Wash 1 Remaining Time
+        unique_id: laundry_mock_wash_1_remaining_time
+        unit_of_measurement: min
+        device_class: duration
+        state_class: measurement
+        icon: mdi:timer-sand
+        state: "{{ states('input_number.laundry_test_remaining_minutes') | int(0) }}"
+
+      - name: Laundry Wash 1 Start Time
+        unique_id: laundry_mock_wash_1_start_time
+        device_class: timestamp
+        icon: mdi:clock-start
+        availability: >-
+          {{ states('input_datetime.laundry_test_start_time')
+             not in ('unknown', 'unavailable', '') }}
+        state: >-
+          {% set start = as_datetime(states('input_datetime.laundry_test_start_time')) %}
+          {{ start.replace(tzinfo=now().tzinfo).isoformat() }}
+
+      - name: Laundry Wash 1 Finish Time
+        unique_id: laundry_mock_wash_1_finish_time
+        device_class: timestamp
+        icon: mdi:clock-end
+        availability: >-
+          {{ states('input_datetime.laundry_test_start_time')
+             not in ('unknown', 'unavailable', '') }}
+        state: >-
+          {% set start = as_datetime(states('input_datetime.laundry_test_start_time')).replace(tzinfo=now().tzinfo) %}
+          {% set minutes = states('input_number.laundry_test_remaining_minutes') | int(0) %}
+          {{ (start + timedelta(minutes=minutes)).isoformat() }}
+
+      - name: Laundry Wash 1 Power
+        unique_id: laundry_mock_wash_1_power
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        icon: mdi:flash
+        state: "{{ 1850 if is_state('input_select.laundry_test_status', 'running') else 0 }}"
+
+  - binary_sensor:
+      - name: Laundry Water Leak
+        unique_id: laundry_mock_water_leak
+        device_class: moisture
+        icon: mdi:water-alert
+        state: "{{ states('input_boolean.laundry_test_leak') }}"
+
+      - name: Laundry Door
+        unique_id: laundry_mock_door
+        device_class: door
+        icon: mdi:door
+        state: "{{ states('input_boolean.laundry_test_door_open') }}"
+
+      - name: Laundry Wash 1 In Use
+        unique_id: laundry_mock_wash_1_in_use
+        device_class: running
+        icon: mdi:washing-machine
+        state: "{{ is_state('input_select.laundry_test_status', 'running') }}"
+
+  # "Door left open" needs elapsed time, so this one is trigger-based: it is
+  # re-evaluated every minute and whenever the door or the threshold changes.
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+      - trigger: state
+        entity_id:
+          - binary_sensor.laundry_door
+          - input_number.laundry_door_alert_minutes
+    binary_sensor:
+      - name: Laundry Door Open Too Long
+        unique_id: laundry_mock_door_open_too_long
+        device_class: problem
+        icon: mdi:door-open
+        state: >-
+          {% set limit = states('input_number.laundry_door_alert_minutes') | float(5) %}
+          {% if is_state('binary_sensor.laundry_door', 'on') %}
+            {{ (now() - states.binary_sensor.laundry_door.last_changed).total_seconds() >= limit * 60 }}
+          {% else %}
+            false
+          {% endif %}
