@@ -1,11 +1,24 @@
 /* Laundry Hub: a read-only Lovelace card for the account's laundry runs. */
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.1";
 const CARD_TYPES = ["laundry-history-card", "laundry-history-card-v1"];
+const DEFAULT_HEIGHT = "400px";
+const MIN_HEIGHT = 160;
+const MAX_HEIGHT = 800;
+const CSS_LENGTH = /^(\d+(?:\.\d+)?|\.\d+)(px|r?em|ch|ex|r?lh|[dsl]?v(?:h|w|min|max)|cm|mm|in|pt|pc|q)$/i;
 
 const STYLE = `
   ha-card { padding: 16px; color: var(--primary-text-color); }
   h2 { margin: 0 0 12px; font-size: 1.15rem; font-weight: 500; }
+  .run-list-frame { position: relative; }
+  .run-list-frame[data-more-below]::after { content: ""; position: absolute;
+    inset: auto 0 0; height: 12px; z-index: 2; pointer-events: none;
+    background: linear-gradient(transparent, var(--ha-card-background, var(--card-background-color)));
+    border-bottom: 1px solid var(--divider-color); }
+  .run-list { min-height: ${MIN_HEIGHT}px; max-height: ${MAX_HEIGHT}px;
+    overflow-y: auto; -webkit-overflow-scrolling: touch; scrollbar-gutter: stable; }
   section + section { margin-top: 16px; }
+  .month-heading { position: sticky; top: 0; z-index: 1; margin: 0;
+    background: var(--ha-card-background, var(--card-background-color)); }
   .chip { display: inline-flex; padding: 3px 10px; border-radius: 999px;
     font-size: .82rem; font-weight: 500; margin: 0 0 4px;
     background: var(--secondary-background-color, rgba(127,127,127,.12)); }
@@ -20,6 +33,18 @@ const STYLE = `
   .price.meta { font-weight: 400; white-space: normal; }
   footer { margin-top: 12px; text-align: right; }
 `;
+
+function listHeight(value) {
+  const pixels = (amount) => `${Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, amount))}px`;
+  if (Number.isFinite(value)) return pixels(value);
+  if (typeof value !== "string") return DEFAULT_HEIGHT;
+  const length = CSS_LENGTH.exec(value.trim().toLowerCase());
+  if (!length) return DEFAULT_HEIGHT;
+  const amount = Number(length[1]);
+  if (!Number.isFinite(amount)) return DEFAULT_HEIGHT;
+  if (length[2] === "px") return pixels(amount);
+  return amount > 0 ? length[0] : DEFAULT_HEIGHT;
+}
 
 function escapeHtml(text) {
   return String(text ?? "").replace(/[&<>"']/g, (char) => ({
@@ -100,6 +125,28 @@ class LaundryHistoryCard extends HTMLElement {
 
   getCardSize() { return 4; }
 
+  connectedCallback() { this._watchRunList(); }
+
+  disconnectedCallback() { this._listObserver?.disconnect(); }
+
+  _watchRunList() {
+    this._listObserver?.disconnect();
+    const list = this.shadowRoot.querySelector(".run-list");
+    if (!list) return;
+    const updateEdge = () => {
+      // Scroll offsets may be fractional, while the element heights are rounded.
+      const remaining = list.scrollHeight - list.clientHeight - Math.max(0, list.scrollTop);
+      list.parentElement.toggleAttribute("data-more-below", remaining > 1);
+    };
+    list.onscroll = updateEdge;
+    updateEdge();
+    if (typeof ResizeObserver === "function") {
+      this._listObserver = new ResizeObserver(updateEdge);
+      this._listObserver.observe(list);
+      for (const month of list.children) this._listObserver.observe(month);
+    }
+  }
+
   _render() {
     const states = this._hass?.states || {};
     const sources = this._config.entity ? [states[this._config.entity]].filter(Boolean)
@@ -126,7 +173,7 @@ class LaundryHistoryCard extends HTMLElement {
       groups.get(month).push(item);
     }
     const sections = [...groups].sort(([a], [b]) => b.localeCompare(a)).map(([month, items]) => `
-      <section><h3 class="chip">${escapeHtml(monthFormat.format(new Date(`${month}-01`)))}: ${escapeHtml(summary(items, money))}</h3>
+      <section><h3 class="month-heading"><span class="chip">${escapeHtml(monthFormat.format(new Date(`${month}-01`)))}: ${escapeHtml(summary(items, money))}</span></h3>
         <ul>${items.map((item) => row(item, (date) => dayFormat.format(new Date(date)), money)).join("")}</ul>
       </section>`).join("");
     const empty = sources.length > 1 ? "Choose a laundry history sensor with the entity setting."
@@ -135,9 +182,12 @@ class LaundryHistoryCard extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card>
       <h2>${escapeHtml(this._config.title || "Laundry history")}</h2>
       ${source?.attributes?.history_truncated && sections ? '<p class="meta">Showing the latest 30 runs. Totals cover the runs shown.</p>' : ""}
-      ${sections || `<p class="empty">${empty}</p>`}
+      ${sections ? `<div class="run-list-frame">
+        <div class="run-list" style="height: ${listHeight(this._config.height)}" tabindex="0" role="region" aria-label="Laundry runs">${sections}</div>
+      </div>` : `<p class="empty">${empty}</p>`}
       <footer>Laundry Hub ${CARD_VERSION}</footer>
     </ha-card>`;
+    if (this.isConnected) this._watchRunList();
   }
 }
 

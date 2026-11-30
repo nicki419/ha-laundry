@@ -20,7 +20,7 @@ function load(stale = false) {
   return { tags, window, Stale };
 }
 
-function render(history, attrs = {}, config = {}, moreStates = {}) {
+function makeCard(history, attrs = {}, config = {}, moreStates = {}) {
   const { tags } = load();
   const card = new (tags.get("laundry-history-card-v1"))();
   card.setConfig(config);
@@ -28,7 +28,11 @@ function render(history, attrs = {}, config = {}, moreStates = {}) {
     [entity]: { state: "unknown", attributes: { history, ...attrs } },
     ...moreStates,
   } };
-  return card.shadowRoot.innerHTML.replace(/<style>[\s\S]*?<\/style>/, "");
+  return card;
+}
+
+function render(...args) {
+  return makeCard(...args).shadowRoot.innerHTML.replace(/<style>[\s\S]*?<\/style>/, "");
 }
 
 const november = [
@@ -78,8 +82,66 @@ test("missing prices are not zero and partial summaries are labelled", () => {
   assert.match(render([{ ...november[0], price: 0 }]), /class="price">0\.00 DKK/);
 });
 
-test("empty history has a clear state and a version footer", () => {
-  assert.match(render([]), /No laundry runs yet[\s\S]*Laundry Hub 1\.0\.0/);
+test("the fixed-height run list scrolls without the title, summary note or footer", () => {
+  const html = makeCard(november, { history_truncated: true }).shadowRoot.innerHTML;
+  assert.match(html, /\.run-list\s*\{[^}]*overflow-y: auto;[^}]*-webkit-overflow-scrolling: touch;[^}]*scrollbar-gutter: stable;/);
+  assert.match(html, /<h2>Laundry history<\/h2>\s*<p class="meta">Showing the latest 30 runs\. Totals cover the runs shown\.<\/p>\s*<div class="run-list-frame">\s*<div class="run-list" style="height: 400px"[^>]*>\s*<section>[\s\S]*<li class="row">[\s\S]*<\/section>\s*<\/div>\s*<\/div>\s*<footer>/);
+});
+
+test("height accepts pixel numbers and CSS lengths within the supported bounds", () => {
+  for (const [height, expected] of [
+    [340, "340px"], [" 340px ", "340px"], ["50vh", "50vh"], ["22rem", "22rem"],
+    [-1, "160px"], [1200, "800px"], ["80px", "160px"], ["900px", "800px"],
+  ]) {
+    assert.ok(render(november, {}, { height }).includes(`style="height: ${expected}"`), String(height));
+  }
+  assert.match(makeCard(november).shadowRoot.innerHTML, /\.run-list\s*\{[^}]*min-height: 160px;[^}]*max-height: 800px;/);
+});
+
+test("invalid height values fall back to 400px", () => {
+  for (const height of [true, Infinity, NaN, "340", "auto", "50%", "20junk", "0vh", "-2em",
+    '300px" onclick="alert(1)', "340px; color: red"]) {
+    assert.match(render(november, {}, { height }), /style="height: 400px"/, String(height));
+  }
+});
+
+test("the theme border shows only while more rows are below the viewport", () => {
+  const card = makeCard(november);
+  const attributes = new Set();
+  const list = {
+    scrollTop: 0, scrollHeight: 640, clientHeight: 400,
+    parentElement: { toggleAttribute(name, visible) {
+      if (visible) attributes.add(name);
+      else attributes.delete(name);
+    } },
+    children: [],
+  };
+  card.shadowRoot.querySelector = (selector) => selector === ".run-list" ? list : null;
+  assert.match(card.shadowRoot.innerHTML, /\.run-list-frame\[data-more-below\]::after\s*\{[^}]*border-bottom: 1px solid var\(--divider-color\);/);
+  card.connectedCallback();
+  assert.ok(attributes.has("data-more-below"));
+  list.scrollTop = 240;
+  list.onscroll();
+  assert.ok(!attributes.has("data-more-below"));
+  list.scrollTop = 170;
+  list.onscroll();
+  assert.ok(attributes.has("data-more-below"));
+  list.scrollTop = 0;
+  list.scrollHeight = 400;
+  list.onscroll();
+  assert.ok(!attributes.has("data-more-below"));
+});
+
+test("month headings stick within the run list with a theme background", () => {
+  const html = makeCard(november).shadowRoot.innerHTML;
+  assert.match(html, /\.month-heading\s*\{[^}]*position: sticky;[^}]*top: 0;[^}]*background: var\(--ha-card-background, var\(--card-background-color\)\);/);
+  assert.match(html, /<section><h3 class="month-heading"><span class="chip">November 2026:/);
+});
+
+test("empty history has a clear state and a version footer without a fixed-height list", () => {
+  const html = render([], { history_truncated: true }, { height: 600 });
+  assert.match(html, /No laundry runs yet[\s\S]*Laundry Hub 1\.0\.1/);
+  assert.doesNotMatch(html, /class="run-list"|height:|Showing the latest/);
 });
 
 test("does not mix histories across sensors; explicit entity selects one", () => {

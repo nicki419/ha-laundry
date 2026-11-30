@@ -66,7 +66,15 @@ type: custom:laundry-history-card-v1
 # Optional when there's only one Laundry Hub history sensor:
 # entity: sensor.my_laundry_next_booking
 # title: Laundry history
+# height: 400
 ```
+
+`height` sets the scrollable run list's height (default `400px`). Use a number
+in pixels or a simple CSS length such as `340px`, `22rem`, or `50vh`. The
+resulting height is limited to 160–800px, and invalid values fall back to
+`400px`. The title, summary note (when shown), and version footer stay outside
+the list. If there are no runs, the card shows the empty message without the
+fixed-height list.
 
 The integration automatically injects a content-hashed module URL; don't add
 another Lovelace resource. The card shows up to 30 personal runs for the selected
