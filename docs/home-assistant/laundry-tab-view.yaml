@@ -1,11 +1,11 @@
 # Laundry tab — view definition for the Overview dashboard (storage mode).
 #
-# Mirrors what is applied on the HA box (applied over the WebSocket API with
+# Mirrors what the HA box runs (applied over the WebSocket API with
 # scripts/ha_lovelace.py); this is the human-readable copy kept in the repo.
 #
-# The tab opens with the running-machine summary — one card, with an
-# "All machines" button — then history and the mock test controls. The full
-# board lives on its own view: laundry-machines-view.yaml.
+# The tab opens with the running-machine summary. The card expands into the full
+# room on the same screen ("All machines" -> "Running only"); there is no second
+# view and no navigation.
 #
 # Warnings are scoped by the card: room alerts (water leak) render as a banner,
 # alerts carrying `machine: <id>` render as a chip on that machine's tile.
@@ -21,7 +21,6 @@ sections:
   - type: custom:laundry-hub-card
     title: Laundry running now
     running_only: true
-    all_machines_path: /lovelace/laundry-machines
     alerts:
     - entity: binary_sensor.laundry_water_leak
       label: Water leak

@@ -55,6 +55,7 @@ class FakeShadowRoot {
     const attr = {
       ".venue-select": 'class="venue-select"',
       "button[data-show-all]": "data-show-all",
+      "button[data-toggle-all]": "data-toggle-all",
     }[selector];
     if (attr && this._html.includes(attr)) {
       if (!this._nodes.has(selector)) this._nodes.set(selector, new FakeNode());
@@ -376,18 +377,31 @@ const withAlerts = [
   ],
 ];
 
-test("running_only shows just the running machines and an All machines link", () => {
-  const { card } = renderCard(MULTI_VENUE_STATES, {
-    running_only: true,
-    all_machines_path: "/lovelace/laundry",
-  });
+test("running_only shows just the running machines with an expand button", () => {
+  const { card } = renderCard(MULTI_VENUE_STATES, { running_only: true });
   const html = card.shadowRoot.innerHTML;
   const ids = machineIds(html);
 
   assert.deepEqual(ids.sort(), ["tumbler_1", "vask_2"], `running tiles: ${ids}`);
   assert.ok(html.includes("2 running now"), "chip should count running machines");
   assert.ok(html.includes("3 free / 8"), "free count still describes the whole room");
-  assert.ok(html.includes("data-show-all"), "running mode needs a link to the full board");
+  assert.ok(html.includes("data-toggle-all"), "summary expands in place");
+  assert.ok(html.includes("All machines"), "button should say what it does");
+});
+
+test("the expand button reveals every machine without leaving the card", () => {
+  const { card } = renderCard(MULTI_VENUE_STATES, { running_only: true });
+  assert.equal(machineIds(card.shadowRoot.innerHTML).length, 2);
+
+  card.shadowRoot.querySelector("button[data-toggle-all]").fire("click");
+
+  const expanded = card.shadowRoot.innerHTML;
+  assert.equal(machineIds(expanded).length, 8, "expanded should show the whole room");
+  assert.ok(expanded.includes("Running only"), "the button flips to collapse");
+  assert.ok(expanded.includes("8 machines"), "chip switches to the room total");
+
+  card.shadowRoot.querySelector("button[data-toggle-all]").fire("click");
+  assert.equal(machineIds(card.shadowRoot.innerHTML).length, 2, "collapses again");
 });
 
 test("the All machines link navigates to the configured view", () => {

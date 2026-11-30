@@ -13,10 +13,10 @@
  *                                 across every venue found, remembering the
  *                                 last picked room in localStorage)
  *   compact: false               (optional)
- *   running_only: true           (optional — "running now" summary; the
- *                                 "All machines" link still shows everything)
- *   all_machines_path: /laundry  (optional — view the link jumps to; can also
- *                                 be a full Lovelace path such as /lovelace/laundry)
+ *   running_only: true           (optional — opens as a "running now" summary;
+ *                                 the All machines button expands it in place)
+ *   all_machines_path: /laundry  (optional — navigate to a view instead of
+ *                                 expanding in place)
  *   alerts:                      (optional — room-level alerts, see README)
  *     - entity: binary_sensor.laundry_water_leak
  *       label: Water leak
@@ -144,6 +144,7 @@ class LaundryHubCard extends HTMLElement {
     this._signature = null;
     this._timer = undefined;
     this._selectedVenueId = undefined;
+    this._expanded = false;
   }
 
   static getStubConfig(hass) {
@@ -433,7 +434,7 @@ class LaundryHubCard extends HTMLElement {
 
   _renderVenue(venue) {
     const all = [...venue.machines.values()].sort((a, b) => a.name.localeCompare(b.name));
-    const runningOnly = Boolean(this._config.running_only);
+    const runningOnly = Boolean(this._config.running_only) && !this._expanded;
     const machines = runningOnly
       ? all.filter((machine) => machine.state === "running")
       : all;
@@ -450,6 +451,15 @@ class LaundryHubCard extends HTMLElement {
       chips.push(
         `<span class="chip"><ha-icon icon="mdi:play-circle-outline"></ha-icon>${running} running now</span>`
       );
+    } else if (Boolean(this._config.running_only)) {
+      chips.push(
+        `<span class="chip"><ha-icon icon="mdi:view-grid-outline"></ha-icon>${all.length} machines</span>`
+      );
+      if (running) {
+        chips.push(
+          `<span class="chip"><ha-icon icon="mdi:play-circle-outline"></ha-icon>${running} running</span>`
+        );
+      }
     }
     const next = this._nextBooking(venue);
     const booking = next
@@ -462,18 +472,28 @@ class LaundryHubCard extends HTMLElement {
          </div>`
       : "";
     const emptyMessage = runningOnly
-      ? "Nothing is running right now — every machine in this room is free."
+      ? "Nothing is running right now — tap All machines to see the whole room."
       : "No machines reported for this laundry room.";
     const machinesHtml = machines.length
       ? `<div class="grid">${machines.map((m) => this._renderMachine(venue, m)).join("")}</div>`
       : `<div class="empty">${emptyMessage}</div>`;
-    const allLink = this._config.all_machines_path
-      ? `<div class="all-row">
+    let allLink = "";
+    if (this._config.running_only) {
+      const label = this._expanded ? "Running only" : "All machines";
+      const icon = this._expanded ? "mdi:filter-variant-minus" : "mdi:view-grid-outline";
+      const attribute = this._config.all_machines_path ? "data-show-all" : "data-toggle-all";
+      allLink = `<div class="all-row">
+           <button class="all-link" ${attribute}>
+             <ha-icon icon="${icon}"></ha-icon>${label}
+           </button>
+         </div>`;
+    } else if (this._config.all_machines_path) {
+      allLink = `<div class="all-row">
            <button class="all-link" data-show-all>
              <ha-icon icon="mdi:view-grid-outline"></ha-icon>All machines
            </button>
-         </div>`
-      : "";
+         </div>`;
+    }
     return `
       ${this._renderRoomAlerts(venue)}
       <div class="chips">${chips.join("")}</div>
@@ -563,6 +583,17 @@ class LaundryHubCard extends HTMLElement {
     if (showAll) {
       showAll.addEventListener("click", () => this._showAllMachines());
     }
+    const toggle = this.shadowRoot.querySelector("button[data-toggle-all]");
+    if (toggle) {
+      toggle.addEventListener("click", () => this._toggleAllMachines());
+    }
+  }
+
+  /** Expand the summary into the full room, or collapse it again. */
+  _toggleAllMachines() {
+    this._expanded = !this._expanded;
+    this._signature = null;
+    this._render();
   }
 
   _showAllMachines() {
