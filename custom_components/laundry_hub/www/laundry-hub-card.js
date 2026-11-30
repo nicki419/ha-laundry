@@ -115,8 +115,18 @@ const CARD_CSS = `
   .group-title:first-child { margin-top: 0; }
   .group-count { color: var(--secondary-text-color); opacity: 0.75; }
   .machine { cursor: pointer; }
-  .machine.open { grid-column: 1 / -1; }
-  .detail { margin-top: 8px; border-top: 1px solid var(--divider-color); padding-top: 6px; }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); z-index: 11; }
+  .modal { position: fixed; z-index: 12; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(420px, 92vw); max-height: 82vh; overflow-y: auto; box-sizing: border-box;
+    background: var(--card-background-color, #fff); color: var(--primary-text-color);
+    border-radius: 14px; padding: 14px 16px 16px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .modal-title { font-size: 1rem; font-weight: 600; }
+  .modal-close { border: 0; background: transparent; color: var(--secondary-text-color);
+    font-size: 1rem; line-height: 1; cursor: pointer; padding: 6px 8px; border-radius: 8px; }
+  .modal-close:hover { background: var(--secondary-background-color); }
+  .modal-body { margin-top: 6px; }
+  .detail { padding-top: 2px; }
   .detail-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em;
     color: var(--secondary-text-color); margin: 8px 0 2px; }
   .detail-row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.8rem;
@@ -179,11 +189,17 @@ class LaundryHubCard extends HTMLElement {
 
   connectedCallback() {
     this._timer = window.setInterval(() => this._tick(), 1000);
+    this._onKeyDown = (event) => {
+      if (event.key === "Escape" && this._detail) this._closeDetail();
+    };
+    document.addEventListener("keydown", this._onKeyDown);
   }
 
   disconnectedCallback() {
     if (this._timer) window.clearInterval(this._timer);
     this._timer = undefined;
+    if (this._onKeyDown) document.removeEventListener("keydown", this._onKeyDown);
+    this._onKeyDown = undefined;
   }
 
   set hass(hass) {
@@ -441,7 +457,8 @@ class LaundryHubCard extends HTMLElement {
         </div>
         ${selector}
         ${this._renderVenue(venue)}
-      </ha-card>`;
+      </ha-card>
+      ${this._renderDetailModal()}`;
     this._bindActions();
   }
 
@@ -593,7 +610,7 @@ class LaundryHubCard extends HTMLElement {
     const colour = this._stateColour(machine.state);
     const countdown = this._countdown(machine.availableAt);
     return `
-      <div class="machine${this._detail === `${venue.id}:${machine.id}` ? " open" : ""}" data-machine-id="${this._escape(machine.id)}" data-venue-id="${this._escape(venue.id)}" data-detail="${this._escape(`${venue.id}:${machine.id}`)}" style="--machine-color:${colour}">
+      <div class="machine" data-machine-id="${this._escape(machine.id)}" data-venue-id="${this._escape(venue.id)}" data-detail="${this._escape(`${venue.id}:${machine.id}`)}" style="--machine-color:${colour}">
         <div class="machine-name">${this._escape(machine.name)}</div>
         <div class="machine-kind">${this._escape(machine.kind.replace(/_/g, " "))}</div>
         <div class="machine-state">
@@ -617,13 +634,35 @@ class LaundryHubCard extends HTMLElement {
                 .join("")}</div>`
             : ""
         }
-        ${this._detail === `${venue.id}:${machine.id}` ? this._renderMachineDetail(machine) : ""}
         ${machine.bookingAvailable ? `<div class="actions">
           <button class="action" data-book="${this._escape(machine.id)}" data-venue="${this._escape(venue.id)}"
             data-entry="${this._escape(venue.entryId || "")}"
             ${machine.bookable && machine.state === "available" ? "" : "disabled"}>Book</button>
         </div>` : ""}
       </div>`;
+  }
+
+  /** The dialog shown when a machine tile is clicked. */
+  _renderDetailModal() {
+    if (!this._detail) return "";
+    const machine = this._findMachine(this._detail);
+    if (!machine) return "";
+    return `
+      <div class="modal-backdrop" data-close-detail></div>
+      <div class="modal" role="dialog" aria-modal="true" aria-label="${this._escape(machine.name)}">
+        <div class="modal-head">
+          <span class="modal-title">${this._escape(machine.name)}</span>
+          <button class="modal-close" data-close-detail aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">${this._renderMachineDetail(machine)}</div>
+      </div>`;
+  }
+
+  /** Find a machine by its "venue:machine" key. */
+  _findMachine(key) {
+    const [venueId, machineId] = String(key).split(":");
+    const venue = this._venues().find((candidate) => candidate.id === venueId);
+    return venue ? venue.machines.get(machineId) : undefined;
   }
 
   /** The panel shown when a machine tile is clicked. */
@@ -702,6 +741,9 @@ class LaundryHubCard extends HTMLElement {
         this._toggleDetail(tile.getAttribute("data-detail"));
       });
     });
+    this.shadowRoot.querySelectorAll("[data-close-detail]").forEach((trigger) => {
+      trigger.addEventListener("click", () => this._closeDetail());
+    });
     const showAll = this.shadowRoot.querySelector("button[data-show-all]");
     if (showAll) {
       showAll.addEventListener("click", () => this._showAllMachines());
@@ -712,9 +754,17 @@ class LaundryHubCard extends HTMLElement {
     }
   }
 
-  /** Open or close one machine's detail panel. */
+  /** Open or close one machine's detail dialog. */
   _toggleDetail(key) {
     this._detail = this._detail === key ? null : key;
+    this._signature = null;
+    this._render();
+  }
+
+  /** Close the detail dialog. */
+  _closeDetail() {
+    if (!this._detail) return;
+    this._detail = null;
     this._signature = null;
     this._render();
   }

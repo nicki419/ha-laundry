@@ -161,7 +161,19 @@ function loadCard(overrides = {}) {
     Object,
     Array,
     HTMLElement: FakeElement,
-    document: { createElement: () => new FakeElement() },
+    document: {
+      createElement: () => new FakeElement(),
+      _keydown: [],
+      addEventListener(type, handler) {
+        if (type === "keydown") this._keydown.push(handler);
+      },
+      removeEventListener(type, handler) {
+        if (type === "keydown") this._keydown = this._keydown.filter((h) => h !== handler);
+      },
+      pressEscape() {
+        for (const handler of this._keydown) handler({ key: "Escape" });
+      },
+    },
     customElements: {
       get: (name) => tags[name],
       define: (name, klass) => {
@@ -184,7 +196,7 @@ function loadCard(overrides = {}) {
     },
   });
   vm.runInContext(CARD_SOURCE, context, { filename: CARD_PATH });
-  return { Card: tags["laundry-hub-card"], storage };
+  return { Card: tags["laundry-hub-card"], storage, document: context.document };
 }
 
 function renderCard(states, config = {}) {
@@ -517,11 +529,13 @@ test("clicking a machine shows its programme, schedule and history", () => {
     }),
   ];
   const { card } = renderCard(states);
-  assert.ok(!card.shadowRoot.innerHTML.includes('class="detail"'), "closed by default");
+  assert.ok(!card.shadowRoot.innerHTML.includes('class="modal"'), "closed by default");
 
   card._toggleDetail("room:m1");
   const html = card.shadowRoot.innerHTML;
-  assert.ok(html.includes('class="detail"'), "the panel opens");
+  assert.ok(html.includes('class="modal"'), "the dialog opens");
+  assert.ok(html.includes("modal-backdrop"), "with a backdrop");
+  assert.ok(html.includes("data-close-detail"), "and a close control");
   assert.ok(html.includes("Kulørt"), "programme is in the panel");
   assert.ok(html.includes("60 °C"), "temperature is in the panel");
   assert.ok(html.includes("Booked or free"), "schedule heading");
@@ -530,7 +544,31 @@ test("clicking a machine shows its programme, schedule and history", () => {
   assert.ok(html.includes("Vaskemaskine 2 finished"), "history entry");
 
   card._toggleDetail("room:m1");
-  assert.ok(!card.shadowRoot.innerHTML.includes('class="detail"'), "clicking again closes it");
+  assert.ok(!card.shadowRoot.innerHTML.includes('class="modal"'), "clicking again closes it");
+});
+
+test("Escape closes the machine dialog", () => {
+  const states = [
+    venueSensor("room", "Laundry room", "Mock account", 1),
+    machineSensor("room", "Laundry room", "m1", "Vaskemaskine 2", "running", {
+      attributes: { booked_by_me: true, slots: [], history: [] },
+    }),
+  ];
+  const { Card, document: doc } = (() => {
+    const loaded = loadCard();
+    return { Card: loaded.Card, document: loaded.document };
+  })();
+  const card = new Card();
+  card.setConfig({ type: "custom:laundry-hub-card" });
+  card.hass = makeHass(states);
+  card.connectedCallback();
+
+  card._toggleDetail("room:m1");
+  assert.ok(card.shadowRoot.innerHTML.includes('class="modal"'), "dialog is open");
+  doc.pressEscape();
+  assert.ok(!card.shadowRoot.innerHTML.includes('class="modal"'), "Escape closes it");
+  card.disconnectedCallback();
+  assert.equal(doc._keydown.length, 0, "the listener is removed on disconnect");
 });
 
 test("the All machines link navigates to the configured view", () => {
