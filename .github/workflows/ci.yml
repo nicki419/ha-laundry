@@ -24,8 +24,11 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[test]"
-          pip install pyyaml
+          # Deliberately not `pip install -e .`: an editable install registers a
+          # path hook that Home Assistant's test harness trips over. The tests add
+          # the repo root to sys.path themselves.
+          pip install pytest pytest-asyncio ruff pyyaml \
+            "pytest-homeassistant-custom-component"
 
       - name: Ruff lint
         run: ruff check .
