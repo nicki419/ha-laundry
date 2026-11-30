@@ -257,6 +257,9 @@ class LaundryHubCard extends HTMLElement {
             : undefined,
         rawStatus: attrs.raw_status,
         bookable: attrs.bookable !== false,
+        // A provider that cannot book (capabilities.booking=False) must not offer
+        // the button at all; a greyed-out Book on every tile reads as a broken card.
+        bookingAvailable: attrs.booking_available !== false,
         alerts: machineAlerts,
       });
     }
@@ -541,11 +544,11 @@ class LaundryHubCard extends HTMLElement {
                 .join("")}</div>`
             : ""
         }
-        <div class="actions">
+        ${machine.bookingAvailable ? `<div class="actions">
           <button class="action" data-book="${this._escape(machine.id)}" data-venue="${this._escape(venue.id)}"
             data-entry="${this._escape(venue.entryId || "")}"
             ${machine.bookable && machine.state === "available" ? "" : "disabled"}>Book</button>
-        </div>
+        </div>` : ""}
       </div>`;
   }
 

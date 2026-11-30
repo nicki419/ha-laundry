@@ -102,6 +102,7 @@ class LaundryMachineSensorEntity(MachineEntity, SensorEntity):
             "kind": machine.kind.value if machine else None,
             "raw_status": machine.raw_status if machine else None,
             "booked_by_me": machine.booked_by_me if machine else None,
+            "booking_available": bool(self.coordinator.capabilities.get("booking")),
             "available_at": machine.available_at.isoformat()
             if machine and machine.available_at
             else None,

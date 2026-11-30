@@ -404,6 +404,34 @@ test("the expand button reveals every machine without leaving the card", () => {
   assert.equal(machineIds(card.shadowRoot.innerHTML).length, 2, "collapses again");
 });
 
+test("Book is hidden entirely when the provider cannot book", () => {
+  const hass = makeHass([
+    venueSensor("room", "Laundry room", "Mock account", 1),
+    machineSensor("room", "Laundry room", "m1", "Washer 1", "available", {
+      attributes: { booking_available: false },
+    }),
+  ]);
+  const { Card } = loadCard();
+  const card = new Card();
+  card.setConfig({ type: "custom:laundry-hub-card" });
+  card.hass = hass;
+  assert.ok(!card.shadowRoot.innerHTML.includes("data-book"), "no Book button when booking is disabled");
+});
+
+test("Book stays available when the provider can book", () => {
+  const hass = makeHass([
+    venueSensor("room", "Laundry room", "Mock account", 1),
+    machineSensor("room", "Laundry room", "m1", "Washer 1", "available", {
+      attributes: { booking_available: true },
+    }),
+  ]);
+  const { Card } = loadCard();
+  const card = new Card();
+  card.setConfig({ type: "custom:laundry-hub-card" });
+  card.hass = hass;
+  assert.ok(card.shadowRoot.innerHTML.includes("data-book"));
+});
+
 test("the All machines link navigates to the configured view", () => {
   const pushed = [];
   const dispatched = [];
