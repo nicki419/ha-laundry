@@ -204,6 +204,24 @@ class HistoryPeriod:
 
 
 @dataclass(frozen=True, slots=True)
+class AvailabilitySlot:
+    """A local calendar window; false means not bookable, not necessarily occupied."""
+
+    start: datetime
+    end: datetime
+    free: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AvailabilityGroup:
+    """One group-level booking grid, independent of individual machine status."""
+
+    venue_id: str
+    name: str
+    slots: tuple[AvailabilitySlot, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Snapshot:
     """One immutable read of the provider account."""
 
@@ -217,11 +235,17 @@ class Snapshot:
     server_time: datetime | None = None
     history: tuple[HistoryItem, ...] = ()
     history_periods: tuple[HistoryPeriod, ...] = ()
+    availability: tuple[AvailabilityGroup, ...] = ()
+    history_truncated: bool = False
 
     @property
     def history_prices(self) -> bool:
         """Whether this account snapshot actually contains per-run prices."""
         return any(run.price is not None for run in self.history)
+
+    def availability_for(self, venue_id: str) -> tuple[AvailabilityGroup, ...]:
+        """Return the booking grids belonging to one venue."""
+        return tuple(group for group in self.availability if group.venue_id == venue_id)
 
     def machines_for(self, venue_id: str) -> tuple[Machine, ...]:
         """Return the machines belonging to one venue."""
@@ -323,6 +347,9 @@ class LaundryProvider(ABC):
     display_name: ClassVar[str] = ""
     version: ClassVar[str] = "0.1.0"
     capabilities: ClassVar[ProviderCapabilities] = ProviderCapabilities()
+    requires_private_http_session: ClassVar[bool] = False
+    """Use an account-specific cookie jar instead of sharing the HA session."""
+
     config_fields: ClassVar[Sequence[Mapping[str, Any]]] = ()
     """Declarative description of the credentials/config a provider needs.
 

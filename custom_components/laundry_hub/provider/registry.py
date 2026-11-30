@@ -40,6 +40,7 @@ BUILTIN_PROVIDERS: dict[str, str] = {
     # provider_id: "module:ClassName"
     "kombine_flex": "..providers.kombine_flex:KombineFlexProvider",
     "rco_vision": "..providers.rco_vision:RcoVisionProvider",
+    "payperwash": "..providers.payperwash:PayPerWashProvider",
 }
 """Providers shipped with the integration. Kept as strings so imports stay lazy."""
 

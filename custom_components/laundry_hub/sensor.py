@@ -173,7 +173,7 @@ def _next_booking(coordinator: LaundryHubCoordinator, venue: Venue) -> datetime 
 class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
     """A sensor describing one laundry room or the account."""
 
-    _unrecorded_attributes = frozenset({"calendar_url"})
+    _unrecorded_attributes = frozenset({"calendar_url", "groups"})
     entity_description: LaundryVenueSensor
 
     def __init__(
@@ -191,6 +191,11 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
     def native_value(self) -> Any:
         """Return the described value for this venue."""
         return self.entity_description.value_fn(self.coordinator, self.venue)
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Return the currency reported by the provider for the balance."""
+        return self.snapshot.account.currency if self.entity_description.key == "balance" else None
 
     @property
     def available(self) -> bool:
@@ -211,7 +216,7 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
             history = {
                 "calendar_url": calendar_url(self.hass, self.coordinator.entry),
                 "history_prices": any(run.price is not None for run in visible),
-                "history_truncated": len(runs) > HISTORY_LIMIT,
+                "history_truncated": snapshot.history_truncated or len(runs) > HISTORY_LIMIT,
                 "history": [
                     {
                         "machine": run.machine,
@@ -236,6 +241,21 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
                     if period.venue_id == self.venue.id and period.label in days
                 ][:HISTORY_LIMIT],
             }
+            if groups := snapshot.availability_for(self.venue.id):
+                history["groups"] = [
+                    {
+                        "name": group.name,
+                        "slots": [
+                            {
+                                "start": slot.start.isoformat(),
+                                "end": slot.end.isoformat(),
+                                "free": slot.free,
+                            }
+                            for slot in group.slots
+                        ],
+                    }
+                    for group in groups
+                ]
         return {
             **self.extra_state_attributes_common,
             **history,
@@ -341,18 +361,12 @@ async def async_setup_entry(
     for venue in snapshot.venues:
         if venue.id not in runtime.venues:
             continue
-        if capabilities.get("balance"):
-            entities.extend(
-                LaundryVenueSensorEntity(coordinator, venue, description)
-                for description in VENUE_SENSORS
-                if description.key != "balance" or capabilities.get("balance")
-            )
-        else:
-            entities.extend(
-                LaundryVenueSensorEntity(coordinator, venue, description)
-                for description in VENUE_SENSORS
-                if description.key != "balance"
-            )
+        entities.extend(
+            LaundryVenueSensorEntity(coordinator, venue, description)
+            for description in VENUE_SENSORS
+            if (description.key != "balance" or capabilities.get("balance"))
+            and (description.key != "available_machines" or capabilities.get("live_status"))
+        )
         for machine in snapshot.machines_for(venue.id):
             for description in MACHINE_SENSORS:
                 if description.key == "program" and not capabilities.get("machine_programs"):

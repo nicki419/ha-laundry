@@ -80,6 +80,16 @@ PROVIDER_CLASS = MyVendorProvider
 machines, reservations, account. The coordinator polls it on the entry's
 interval, diffs machine states, and fires events + notifications.
 
+For calendars that show group availability but not individual machine status,
+leave `machines` empty and `live_status` disabled. Put the booking windows in
+`Snapshot.availability` as `AvailabilityGroup` records keyed by `venue_id`;
+`AvailabilitySlot` carries local, timezone-aware `start` and `end` plus `free`.
+The venue's next-booking sensor exposes these groups even without a reservation.
+Set `requires_private_http_session` for cookie-based authentication. Home
+Assistant injects an isolated session at entry setup; a provider with this flag
+must also support creating and closing its own session when config validation
+passes `session=None`.
+
 ## 2. Load it — pick one
 
 ### Drop-in file (fastest)

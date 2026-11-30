@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 
 from .calendar_feed import async_remove_calendar, async_setup_calendar, async_unload_calendar
 from .const import (
@@ -61,11 +61,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -
     provider = create_provider(
         provider_id,
         credentials,
-        session=async_get_clientsession(hass),
+        session=(
+            async_create_clientsession(hass)
+            if provider_class.requires_private_http_session
+            else async_get_clientsession(hass)
+        ),
         options={key: value for key, value in entry.options.items() if key != CONF_CALENDAR_TOKEN},
         package=__package__ or "custom_components.laundry_hub",
     )
-    assert provider_class is not None
 
     try:
         await provider.async_connect()

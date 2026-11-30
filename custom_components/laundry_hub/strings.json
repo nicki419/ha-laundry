@@ -11,7 +11,7 @@
       },
       "credentials": {
         "title": "{provider} credentials",
-        "description": "The same login you use in the vendor's app.",
+        "description": "The same login you use in the vendor's app or portal.",
         "data": {
           "base_url": "Server address",
           "system_name": "System name",
@@ -19,6 +19,7 @@
           "password": "Password",
           "session": "Session id",
           "language": "Language",
+          "terminal": "Terminal label or one-based index",
           "timezone": "Venue timezone"
         }
       },
@@ -34,6 +35,9 @@
         "title": "Sign in again",
         "description": "The provider rejected the stored credentials.",
         "data": {
+          "base_url": "Server address",
+          "terminal": "Terminal label or one-based index",
+          "timezone": "Venue timezone",
           "username": "Username",
           "password": "Password"
         }

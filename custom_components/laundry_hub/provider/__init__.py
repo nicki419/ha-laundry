@@ -25,6 +25,8 @@ from __future__ import annotations
 from .base import (
     PROVIDER_API_VERSION,
     Account,
+    AvailabilityGroup,
+    AvailabilitySlot,
     HistoryItem,
     HistoryPeriod,
     LaundryAuthError,
@@ -62,6 +64,8 @@ __all__ = [
     "PROVIDER_API_VERSION",
     "PROVIDER_ENTRY_POINT_GROUP",
     "Account",
+    "AvailabilityGroup",
+    "AvailabilitySlot",
     "HistoryItem",
     "HistoryPeriod",
     "LaundryAuthError",

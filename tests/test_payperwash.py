@@ -1,0 +1,339 @@
+"""Offline PayPerWash portal and Home Assistant contract tests."""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+from homeassistant import config_entries
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.laundry_hub.const import CONF_CREDENTIALS, CONF_PROVIDER, DOMAIN
+from custom_components.laundry_hub.provider import (
+    LaundryAuthError,
+    LaundryError,
+    MachineKind,
+    create_provider,
+)
+
+BASE = "https://payperwash.example/PPW0160/"
+CONFIG = {
+    "base_url": BASE,
+    "username": "fixture-user",
+    "password": "fixture-password",
+    "terminal": "AFD51 Bystævnevej 25-27",
+    "timezone": "Europe/Copenhagen",
+}
+C = "ctl00$ContentPlaceHolder1$"
+LOCAL = ZoneInfo("Europe/Copenhagen")
+NOW = datetime(2026, 11, 30, 21, 55, tzinfo=UTC)
+TERMINAL = f"{C}dgTerminaler$ctl13$ctl00"
+VENUE = "afd51_bystaevnevej_25_27"
+
+
+def fixture(name):
+    return (Path(__file__).parent / "fixtures" / "payperwash" / f"{name}.html").read_text()
+
+
+def form(page, extra=""):
+    fields = "".join(
+        f'<input type="hidden" name="{key}" value="{page}-{key}">'
+        for key in ("__VIEWSTATE", "__VIEWSTATEGENERATOR", "__EVENTVALIDATION")
+    )
+    return f'<form id="form1">{fields}<input type="hidden" name="ctl00$MessageType" value="ERROR">{extra}</form>'
+
+
+LOGIN = form("login", f'<input name="{C}tbUsername"><input name="{C}tbPassword">')
+PORTAL = form("portal", '<a id="LinkMain"></a>')
+
+
+class FakeSession:
+    def __init__(self, *, login=None, bookings=None, balances=None):
+        self.calls = []
+        self.closed = False
+        self.login = login or ("Booking/TerminalSelector.aspx", fixture("terminal_selector"))
+        self.bookings = bookings or ("Booking/BookingMain.aspx", fixture("bookings"))
+        self.balances = iter(balances) if balances is not None else None
+
+    async def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs))
+        assert url == BASE + "Default.aspx"
+        return self.response("Default.aspx", LOGIN)
+
+    async def post(self, url, *, data, **kwargs):
+        self.calls.append(("POST", url, data))
+        target = data.get("__EVENTTARGET", "")
+        if data.get(f"{C}btOK"):
+            return self.response(*self.login)
+        if target == TERMINAL:
+            return self.response("Portal.aspx", PORTAL)
+        if target == "ctl00$LinkMain":
+            return self.response(*self.bookings)
+        if target in ("ctl00$LinkBalance", f"{C}hlNext"):
+            html = next(self.balances) if self.balances is not None else fixture("balance")
+            return self.response("ELS_DEB/LoadBalance.aspx", html)
+        if target == "ctl00$LinkBooking":
+            return self.response("Booking/BookingCalendar.aspx", fixture("calendar"))
+        raise AssertionError(f"Unexpected postback {target}")
+
+    async def close(self):
+        self.closed = True
+
+    @staticmethod
+    def response(path, body):
+        async def text():
+            return body
+
+        return SimpleNamespace(status=200, url=BASE + path, text=text)
+
+
+async def test_login_posts_credentials_then_selects_exact_terminal():
+    transport = FakeSession()
+    provider = create_provider("payperwash", CONFIG, session=transport)
+    await provider.async_connect()
+    get, login, choose = transport.calls
+    assert get[:2] == ("GET", BASE + "Default.aspx")
+    assert login[:2] == ("POST", BASE + "Default.aspx")
+    for key in ("__VIEWSTATE", "__VIEWSTATEGENERATOR", "__EVENTVALIDATION"):
+        assert login[2][key] == f"login-{key}"
+        assert choose[2][key]
+    assert login[2]["ctl00$MessageType"] == "ERROR"
+    assert login[2][f"{C}tbUsername"] == CONFIG["username"]
+    assert login[2][f"{C}tbPassword"] == CONFIG["password"]
+    assert login[2][f"{C}btOK"] == "Log ind"
+    assert choose[:2] == ("POST", BASE + "Booking/TerminalSelector.aspx")
+    assert choose[2]["__EVENTTARGET"] == TERMINAL
+    assert choose[2]["__EVENTARGUMENT"] == ""
+    assert choose[2]["__VIEWSTATE"] == "fixture-terminal_selector-__viewstate"
+    assert f"{C}tbPassword" not in choose[2]
+
+
+async def test_login_redirect_uses_get_on_the_same_session_without_forwarding_credentials():
+    class RedirectSession(FakeSession):
+        async def get(self, url, **kwargs):
+            if url == BASE + "Default.aspx":
+                return await super().get(url, **kwargs)
+            self.calls.append(("GET", url, kwargs))
+            assert url == BASE + "Booking/TerminalSelector.aspx"
+            return self.response("Booking/TerminalSelector.aspx", fixture("terminal_selector"))
+
+        async def post(self, url, *, data, **kwargs):
+            if data.get(f"{C}btOK"):
+                self.calls.append(("POST", url, data))
+                assert kwargs["allow_redirects"] is False
+                return SimpleNamespace(
+                    status=302,
+                    headers={"Location": "Booking/TerminalSelector.aspx"},
+                    release=lambda: None,
+                )
+            return await super().post(url, data=data, **kwargs)
+
+    session = RedirectSession()
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    assert [call[0] for call in session.calls] == ["GET", "POST", "GET", "POST"]
+    assert "data" not in session.calls[2][2]
+    assert session.calls[3][2]["__EVENTTARGET"] == TERMINAL
+
+
+async def test_cross_origin_redirect_is_not_followed():
+    class RedirectSession(FakeSession):
+        async def post(self, url, *, data, **kwargs):
+            self.calls.append(("POST", url, data))
+            return SimpleNamespace(
+                status=302,
+                headers={"Location": "https://different.example/Booking/TerminalSelector.aspx"},
+                release=lambda: None,
+            )
+
+    session = RedirectSession()
+    provider = create_provider("payperwash", CONFIG, session=session)
+    with pytest.raises(LaundryError, match=r"TerminalSelector\.aspx: redirect left"):
+        await provider.async_connect()
+    assert [call[0] for call in session.calls] == ["GET", "POST"]
+
+
+async def test_login_failure_is_auth_but_changed_page_is_not():
+    for response, error, message in (
+        (("Default.aspx", LOGIN), LaundryAuthError, "login"),
+        (
+            ("Booking/TerminalSelector.aspx", "<html>changed</html>"),
+            LaundryError,
+            "TerminalSelector.aspx",
+        ),
+    ):
+        provider = create_provider("payperwash", CONFIG, session=FakeSession(login=response))
+        with pytest.raises(error, match=message) as raised:
+            await provider.async_connect()
+        assert type(raised.value) is error
+
+
+def test_terminal_fixture_resolves_label_and_one_based_index():
+    from custom_components.laundry_hub.providers.payperwash_portal import (
+        parse_terminals,
+        select_terminal,
+    )
+
+    terminals = parse_terminals(fixture("terminal_selector"))
+    assert len(terminals) == 13
+    assert select_terminal(terminals, CONFIG["terminal"]) == select_terminal(terminals, "12")
+    assert terminals[11].target == TERMINAL
+
+
+def test_bookings_fixture_keeps_local_day_group_and_times():
+    from custom_components.laundry_hub.providers.payperwash_portal import parse_bookings
+
+    (booking,) = parse_bookings(fixture("bookings"), VENUE, LOCAL, NOW)
+    assert booking.venue_id == VENUE
+    assert booking.start == datetime(2026, 12, 13, 7, tzinfo=LOCAL)
+    assert booking.end == datetime(2026, 12, 13, 11, tzinfo=LOCAL)
+    assert booking.machine_name == "VASK"
+    assert booking.machine_id is None and not booking.can_cancel
+    assert booking.id == parse_bookings(fixture("bookings"), VENUE, LOCAL, NOW)[0].id
+    assert "__" not in booking.id
+
+
+def test_balance_fixture_has_decimal_statement_and_dryer_and_washer_labels():
+    from custom_components.laundry_hub.providers.payperwash_portal import parse_balance
+
+    account, history = parse_balance(fixture("balance"), VENUE, LOCAL)
+    assert account.balance == Decimal("60.71")
+    assert account.currency == "DKK"
+    assert [(row.machine, row.price, row.kind) for row in history[:3]] == [
+        ("TØR4", Decimal("12.50"), MachineKind.DRYER),
+        ("VASK2", Decimal("12.31"), MachineKind.WASHER),
+        ("VASK1", Decimal("12.31"), MachineKind.WASHER),
+    ]
+    assert history[0].started == datetime(2026, 11, 18, 13, 55, 53, tzinfo=LOCAL)
+    assert history[0].finished is None
+
+
+def test_calendar_fixture_retains_the_exact_week_pattern():
+    from custom_components.laundry_hub.providers.payperwash_portal import parse_calendar
+
+    group = parse_calendar(fixture("calendar"), VENUE, LOCAL, NOW)
+    assert group.venue_id == VENUE
+    assert group.name == "VASK"
+    assert len(group.slots) == 28
+    assert [
+        "".join("1" if slot.free else "0" for slot in group.slots[i : i + 4])
+        for i in range(0, 28, 4)
+    ] == ["0000", "1011", "1110", "1111", "1101", "1111", "0011"]
+    assert group.slots[0].start == datetime(2026, 11, 30, 7, tzinfo=LOCAL)
+    assert group.slots[-1].end == datetime(2026, 12, 6, 22, tzinfo=LOCAL)
+
+
+@pytest.mark.parametrize(
+    ("parser", "page", "args"),
+    [
+        ("parse_terminals", "TerminalSelector.aspx", ()),
+        ("parse_bookings", "BookingMain.aspx", (VENUE, LOCAL, NOW)),
+        ("parse_balance", "LoadBalance.aspx", (VENUE, LOCAL)),
+        ("parse_calendar", "BookingCalendar.aspx", (VENUE, LOCAL, NOW)),
+    ],
+)
+def test_parsers_name_changed_pages(parser, page, args):
+    from custom_components.laundry_hub.providers import payperwash_portal
+
+    with pytest.raises(LaundryError, match=page):
+        getattr(payperwash_portal, parser)("<html>changed</html>", *args)
+
+
+async def test_portal_snapshot_reads_navigation_in_order_and_bounds_statement(monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    balance = fixture("balance")
+    final = balance.replace("2026-11-18", "2026-11-04").replace(
+        'id="hlNext"', 'id="hlNext" aria-disabled="true"'
+    )
+    session = FakeSession(balances=[balance, final])
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+    assert snapshot.venues[0].id == VENUE
+    assert snapshot.venues[0].name == CONFIG["terminal"]
+    assert not snapshot.machines and not snapshot.reservation_rules
+    assert snapshot.reservations[0].machine_name == "VASK"
+    assert snapshot.account.balance == Decimal("60.71")
+    assert snapshot.history_prices and any(row.at.day == 4 for row in snapshot.history)
+    assert len(snapshot.availability_for(VENUE)[0].slots) == 28
+    assert [call[2]["__EVENTTARGET"] for call in session.calls[3:]] == [
+        "ctl00$LinkMain",
+        "ctl00$LinkBalance",
+        f"{C}hlNext",
+        "ctl00$LinkBooking",
+    ]
+    assert [call[1].removeprefix(BASE) for call in session.calls[3:]] == [
+        "Portal.aspx",
+        "Booking/BookingMain.aspx",
+        "ELS_DEB/LoadBalance.aspx",
+        "ELS_DEB/LoadBalance.aspx",
+    ]
+
+
+async def test_registered_config_flow_and_read_only_entities(hass, monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    balance = fixture("balance").replace('id="hlNext"', 'id="hlNext" aria-disabled="true"')
+    monkeypatch.setattr(
+        "custom_components.laundry_hub.async_create_clientsession",
+        lambda _hass: FakeSession(balances=[balance]),
+    )
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert any(
+        option["value"] == "payperwash"
+        for option in next(iter(flow["data_schema"].schema.values())).config["options"]
+    )
+    creds = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_PROVIDER: "payperwash"}
+    )
+    assert set(creds["data_schema"].schema) == set(CONFIG)
+
+    flow_session = FakeSession(balances=[balance])
+    monkeypatch.setattr(payperwash, "ClientSession", lambda: flow_session)
+    venues = await hass.config_entries.flow.async_configure(flow["flow_id"], CONFIG)
+    assert venues["step_id"] == "venues"
+    assert flow_session.closed
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Laundry", data={CONF_PROVIDER: "payperwash", CONF_CREDENTIALS: CONFIG}
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+    registry = er.async_get(hass)
+    entities = er.async_entries_for_config_entry(registry, entry.entry_id)
+    assert {e.unique_id.removeprefix(f"{entry.entry_id}_{VENUE}_") for e in entities} == {
+        "balance",
+        "next_booking",
+        "calendar",
+        "refresh",
+    }
+    next_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_{VENUE}_next_booking"
+    )
+    attrs = hass.states.get(next_id).attributes
+    assert attrs["bookings"][0]["machine"] == "VASK"
+    assert attrs["bookings"][0]["can_cancel"] is False
+    assert attrs["history"][0]["price"] == 12.5
+    assert attrs["groups"][0]["name"] == "VASK"
+    assert attrs["groups"][0]["slots"][4] == {
+        "start": "2026-12-01T07:00:00+01:00",
+        "end": "2026-12-01T11:00:00+01:00",
+        "free": True,
+    }
+    last_good = entry.runtime_data.coordinator.data
+    entry.runtime_data.provider.session.bookings = (
+        "Booking/BookingMain.aspx",
+        "<html>changed</html>",
+    )
+    await entry.runtime_data.coordinator.async_refresh()
+    assert not entry.runtime_data.coordinator.last_update_success
+    assert entry.runtime_data.coordinator.data is last_good
+    assert await hass.config_entries.async_unload(entry.entry_id)

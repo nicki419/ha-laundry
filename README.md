@@ -7,14 +7,14 @@ contracted. One integration, a pile of provider plugins, no server in between.
 The integration itself knows nothing about any particular vendor. It defines an
 object-oriented provider contract (venues, machines, states, reservations,
 balance), builds Home Assistant entities and services from the provider's
-declared capabilities, and ships two providers reverse-engineered from the
-vendors' own Android apps.
+declared capabilities. It ships two providers mapped from Android apps and a
+read-only provider for the Electrolux PayPerWash portal.
 
 ```
 Home Assistant  ──►  laundry_hub (core)  ──►  provider plugin  ──►  vendor API
                      models, coordinator,      e-vaskeri (Kombine Flex)
                      entities, services,       Electrolux Vision (RCO)
-                     card, notifications       …yours
+                     card, notifications       PayPerWash (Vision Web)
 ```
 
 ## What you get
@@ -107,6 +107,25 @@ statement totals may include adjustments not shown as runs.
 The clients were initially mapped from the published APKs; the e-vaskeri
 read path has since been checked against a live account. Details and open
 questions: [`docs/reverse-engineering/`](docs/reverse-engineering/).
+
+### Electrolux PayPerWash (Vision Web)
+
+Select **Electrolux PayPerWash (Vision Web)** for a PayPerWash account whose
+terminal is available in the web portal. Enter the tenant's HTTPS base URL
+(e.g. `https://web.payperwash.com/PPW0160/`), portal username/password, and the
+exact terminal label (e.g. `AFD51 Bystævnevej 25-27`) or its one-based position
+in the terminal list. Times default to `Europe/Copenhagen`. The provider
+selects the terminal after signing in; logging in alone does not scope the data.
+
+This provider supplies a DKK balance sensor, next-booking sensor, bookings
+calendar and refresh button. The next-booking sensor also carries recent posted
+transactions as `history` and the portal's current week as `groups`, a list of
+`{name, slots: [{start, end, free}]}` with timezone-aware ISO timestamps.
+`free: false` means the portal will not offer that slot; it does not prove a
+machine is occupied. The saved portal shows a VASK grid, without a dryer-group
+selector. No separate dryer grid is published without evidence of its calendar.
+Live machine status, per-machine programmes, booking, and cancellation are not
+supported. The existing dashboard cards are unchanged.
 
 ## Entities
 
@@ -241,6 +260,7 @@ custom_components/laundry_hub/
   providers/
     kombine_flex.py # Nortec e-vaskeri (dk.nortec.elaundry)
     rco_vision.py   # Electrolux Vision Mobile (com.electrolux.visionmobile)
+    payperwash.py   # Electrolux PayPerWash (Vision Web, read-only)
   coordinator.py    # polling, state-transition detection, notifications
   config_flow.py    # provider-driven forms, reauth, options
   sensor.py binary_sensor.py button.py calendar.py

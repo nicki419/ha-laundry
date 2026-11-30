@@ -8,6 +8,7 @@ this file.
 from __future__ import annotations
 
 import logging
+from asyncio import CancelledError
 from typing import Any
 
 import voluptuous as vol
@@ -63,12 +64,17 @@ async def _async_build_provider(
     hass: Any, provider_id: str, credentials: dict[str, Any], options: dict[str, Any] | None = None
 ) -> LaundryProvider:
     """Create and connect a provider for validation."""
-    provider = get_provider_class(provider_id)(
+    cls = get_provider_class(provider_id)
+    provider = cls(
         credentials,
-        session=async_get_clientsession(hass),
+        session=None if cls.requires_private_http_session else async_get_clientsession(hass),
         options=options or {},
     )
-    await provider.async_connect()
+    try:
+        await provider.async_connect()
+    except (Exception, CancelledError):
+        await provider.async_close()
+        raise
     return provider
 
 
