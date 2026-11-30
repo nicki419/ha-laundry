@@ -1,0 +1,23 @@
+# "All machines" — the full machine board, one tab to the right of Laundry.
+#
+# Reached from the summary card's button (`all_machines_path`) or directly at
+# /lovelace/laundry-machines.
+
+title: All machines
+path: laundry-machines
+icon: mdi:view-grid
+type: sections
+max_columns: 3
+sections:
+- type: grid
+  cards:
+  - type: custom:laundry-hub-card
+    title: All machines
+    alerts:
+    - entity: binary_sensor.laundry_water_leak
+      label: Water leak
+      icon: mdi:water-alert
+    - entity: sensor.vask_1_door_open_too_long
+      machine: vask_1
+      label: Door open
+      icon: mdi:door-open

@@ -80,37 +80,47 @@ lost:
 3. Edit dashboard → **⋮ → Raw configuration editor**, paste the entry from
    `laundry-tab-view.yaml` into `views:` (replacing the stub view).
 
-## Home screen: running machines first
+## How the two laundry views fit together
 
-The Home view opens with a `custom:laundry-hub-card` in `running_only` mode
-(titled "Laundry running now"): only machines that are actually running, a
-`3 running now` / `2 free / 8` summary, and an **All machines** button that
-jumps to the Laundry tab (`all_machines_path: /lovelace/laundry`). The Laundry
-tab itself keeps the full board.
+The **Laundry** tab is the landing screen, and it opens with a single card:
 
-Warnings are split by scope, because they answer different questions:
+- only machines that are *actually running* (plus a `3 running now` /
+  `2 free / 8` summary and the room selector);
+- an **All machines** button that opens the second view, *All machines*
+  (`/lovelace/laundry-machines`), which carries the full board for the room.
+
+Below the summary card the tab keeps history and the mock test controls, so a
+quick check of "is anything free?" costs one glance and nothing else.
+
+Warnings are scoped, because they answer different questions:
 
 | Warning | Where it appears | Why |
 |---|---|---|
 | Door left open on a machine | chip **on that machine's tile** | it is that machine's problem; the tile is where you act |
 | Machine fault (`out_of_order`) | the tile's state line | already a per-machine state |
-| Water leak / room door | banner at the top of the card | it is a property of the room, not a machine |
+| Water leak / room-level door | banner at the top of the card | it is a property of the room, not a machine |
 
-Config for both:
+Both cards take the same config, so the scoping is decided by the alert entry
+itself:
 
 ```yaml
 type: custom:laundry-hub-card
-running_only: true                 # home screen summary
-all_machines_path: /lovelace/laundry
+running_only: true                        # landing summary (omit for the full board)
+all_machines_path: /lovelace/laundry-machines
 alerts:
-  - entity: binary_sensor.laundry_water_leak
+  - entity: binary_sensor.laundry_water_leak   # no `machine:` => room banner
     label: Water leak
     icon: mdi:water-alert
   - entity: sensor.vask_1_door_open_too_long
-    machine: vask_1                # => drawn on Vask 1's tile, not as a banner
+    machine: vask_1                            # => chip on Vask 1's tile
     label: Door open
     icon: mdi:door-open
 ```
+
+Files: [`laundry-tab-view.yaml`](laundry-tab-view.yaml) (landing tab) and
+[`laundry-machines-view.yaml`](laundry-machines-view.yaml) (full board). Both
+are generated from the live dashboard, so they describe what the box actually
+runs rather than an aspiration.
 
 ## The machine board shows every machine in the room
 
