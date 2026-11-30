@@ -18,6 +18,13 @@ DATA_FRONTEND = f"{DOMAIN}_frontend"
 CARD_FILENAME = "laundry-hub-card.js"
 CARD_PATH = f"/{DOMAIN}/card/{CARD_FILENAME}"
 
+# Every card the integration ships, as (filename, injected). Injected cards are
+# added to every frontend page; the others are served for dashboards to load.
+CARDS: tuple[tuple[str, bool], ...] = (
+    ("laundry-hub-card.js", True),
+    ("laundry-reservations-card.js", False),
+)
+
 
 class LaundryCardView(HomeAssistantView):
     """Serve the card with an explicit no-store so no cache can pin a build.
@@ -34,15 +41,16 @@ class LaundryCardView(HomeAssistantView):
     name = f"{DOMAIN}:card"
     requires_auth = False
 
-    def __init__(self, card: Path) -> None:
-        """Bind the view to the card file on disk."""
-        self._card = card
+    def __init__(self, cards: dict[str, Path]) -> None:
+        """Bind the view to the card files on disk."""
+        self._cards = cards
 
     async def get(self, request: web.Request, filename: str) -> web.Response:
-        """Return the card, refusing anything but its own filename."""
-        if filename != self._card.name:
+        """Return one of the cards, refusing anything else."""
+        card = self._cards.get(filename)
+        if card is None:
             raise web.HTTPNotFound
-        body = await request.app["hass"].async_add_executor_job(self._card.read_bytes)
+        body = await request.app["hass"].async_add_executor_job(card.read_bytes)
         return web.Response(
             body=body,
             content_type="text/javascript",
@@ -59,8 +67,8 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
         return
 
     www_dir = Path(__file__).parent / "www"
-    card = www_dir / CARD_FILENAME
-    if not card.is_file():
+    cards = {name: www_dir / name for name, _ in CARDS if (www_dir / name).is_file()}
+    if CARD_FILENAME not in cards:
         _LOGGER.warning("Card file %s is missing; the dashboard card will not load", CARD_FILENAME)
         hass.data[DATA_FRONTEND] = False
         return
@@ -80,15 +88,21 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
         from homeassistant.components.frontend import add_extra_js_url
 
         if not hass.data.get(f"{DOMAIN}_card_view"):
-            hass.http.register_view(LaundryCardView(card))
+            hass.http.register_view(LaundryCardView(cards))
             hass.data[f"{DOMAIN}_card_view"] = True
 
-        # Cache-bust with the *content*: the hash changes whenever the card does.
-        # Any file read here is cheap (one small file, once per startup).
-        digest = hashlib.sha256(card.read_bytes()).hexdigest()[:10]
-        add_extra_js_url(hass, f"{CARD_PATH}?v={digest}")
+        # Cache-bust with the *content*: the hash changes whenever a card does.
+        # Each file is small and this runs once per startup.
+        for name, injected in CARDS:
+            card = cards.get(name)
+            if card is None:
+                _LOGGER.warning("Card file %s is missing; skipping it", name)
+                continue
+            digest = hashlib.sha256(card.read_bytes()).hexdigest()[:10]
+            if injected:
+                add_extra_js_url(hass, f"/{DOMAIN}/card/{name}?v={digest}")
+            _LOGGER.debug("Laundry Hub card %s served (v=%s)", name, digest)
         hass.data[DATA_FRONTEND] = True
-        _LOGGER.debug("Laundry Hub card available at %s (v=%s)", CARD_PATH, digest)
     except Exception as err:  # never break startup over the card
         _LOGGER.debug("Could not register the Laundry Hub card: %s", err)
         hass.data[DATA_FRONTEND] = False
