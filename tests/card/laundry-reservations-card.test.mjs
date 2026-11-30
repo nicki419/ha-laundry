@@ -13,10 +13,14 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { calendarDayKey, dateTimeSettings, laundryDateTime } from "../../custom_components/laundry_hub/www/laundry-date-time.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CARD_PATH = join(HERE, "..", "..", "custom_components", "laundry_hub", "www", "laundry-reservations-card.js");
-const CARD_SOURCE = readFileSync(CARD_PATH, "utf8");
+// The vm script harness gets the real module's imports via its sandbox.
+const CARD_SOURCE = readFileSync(CARD_PATH, "utf8").replace(
+  'import { calendarDayKey, dateTimeSettings, laundryDateTime } from "./laundry-date-time.js";', "",
+);
 
 class FakeNode {
   constructor(attrs = new Map()) {
@@ -94,19 +98,22 @@ class FakeOverlay extends FakeShadowRoot {
   remove() { this.parentNode.children = this.parentNode.children.filter((child) => child !== this); }
 }
 
-function loadCard() {
+// node:vm uses the process timezone, not the Home Assistant fixture's.
+process.env.TZ = "UTC";
+
+function loadCard(now = "2026-11-30T12:00:00Z") {
   const tags = {};
   const document = new FakeNode();
   document.removeEventListener = (type) => document.listeners.delete(type);
   document.createElement = () => new FakeOverlay();
   document.body = { children: [], appendChild(node) { this.children.push(node); node.parentNode = this; } };
   class FakeDate extends Date {
-    constructor(...args) { super(...(args.length ? args : ["2026-11-30T12:00:00Z"])); }
+    constructor(...args) { super(...(args.length ? args : [now])); }
     static now() { return new this().getTime(); }
   }
   const context = vm.createContext({
     console,
-    Date: FakeDate,
+    Date: FakeDate, calendarDayKey, dateTimeSettings, laundryDateTime,
     Math,
     JSON,
     Map,
@@ -226,13 +233,13 @@ function baseStates() {
 const TURN = "2026-11-30T16:00:00+00:00";
 const turn = (start = TURN, taken = false, mine = false) => ({ start, end: start, taken, mine });
 
-function renderCard(states = baseStates(), config = {}, mock) {
-  const { Card, document } = loadCard();
+function renderCard(states = baseStates(), config = {}, mock, hass = {}, now) {
+  const { Card, document } = loadCard(now);
   const card = new Card();
   const calls = [];
   let booked = false;
   card.setConfig({ type: "custom:laundry-reservations-card", ...config });
-  card.hass = { states, callService: async (domain, service, data, target, notify, returnResponse) => {
+  card.hass = { ...hass, states, callService: async (domain, service, data, target, notify, returnResponse) => {
     calls.push({ domain, service, data, returnResponse });
     if (mock) return mock(service, data);
     if (service === "book") booked = true;
@@ -255,6 +262,54 @@ test("upcoming reservations are listed with a cancel button", () => {
   assert.ok(html.includes("Vaskemaskine 7"), "second reservation");
   assert.equal((html.match(/data-cancel=/g) || []).length, 2, "one cancel per reservation");
   assert.ok(/data-cancel="res-2"[^>]*disabled/.test(html), "a reservation that cannot be cancelled is disabled");
+});
+
+const copenhagen = { config: { time_zone: "Europe/Copenhagen" }, locale: { language: "en-GB" } };
+
+for (const [season, now, date, start, end, expected] of [
+  ["winter", "2026-11-30", "2026-12-01", "16:00", "18:00", "Tue 1 Dec 17:00–19:00"],
+  ["summer DST", "2026-07-13", "2026-07-14", "15:00", "17:00", "Tue 14 Jul 17:00–19:00"],
+]) {
+  test(`upcoming reservations use Home Assistant's timezone in ${season}`, () => {
+    assert.equal(new Intl.DateTimeFormat().resolvedOptions().timeZone, "UTC");
+    const states = baseStates();
+    states[`sensor.${VENUE}_next_booking`].attributes.bookings = [{
+      id: "local-turn", start: `${date}T${start}:00Z`, end: `${date}T${end}:00Z`,
+    }];
+    const { card } = renderCard(states, {}, undefined, copenhagen, `${now}T12:00:00Z`);
+    assert.ok(card.shadowRoot.innerHTML.includes(`>${expected}</span>`));
+  });
+}
+
+test("upcoming reservations use the local day for Today and rerender when the timezone changes", () => {
+  const states = baseStates();
+  states[`sensor.${VENUE}_next_booking`].attributes.bookings = [{
+    id: "local-turn", start: "2026-12-01T00:00:00Z", end: "2026-12-01T02:00:00Z",
+  }];
+  const { card } = renderCard(states, {}, undefined, copenhagen, "2026-11-30T23:30:00Z");
+  assert.match(card.shadowRoot.innerHTML, />Today 01:00–03:00<\/span>/);
+  card.hass = { states, locale: copenhagen.locale };
+  assert.match(card.shadowRoot.innerHTML, />Tue 1 Dec 00:00–02:00<\/span>/);
+});
+
+test("calendar displays slot times and the window label in Home Assistant's locale", async () => {
+  const states = baseStates();
+  states[`sensor.${VENUE}_vaskemaskine_2_6_reservations_left`].attributes.booking_timezone = "UTC";
+  const start = "2026-12-01T06:00:00Z";
+  const { card, document, open, calls } = renderCard(states, {}, (service, data) => ({ response: {
+    from: "2026-11-30", to: "2026-12-01", slots: data.date === "2026-12-01"
+      ? [{ ...turn(start), end: "2026-12-01T08:00:00Z" },
+        { ...turn("2026-12-01T23:00:00Z", true), end: "2026-12-02T01:00:00Z" }] : [],
+  } }), copenhagen);
+  await open();
+  const [overlay] = document.body.children;
+  assert.equal(calls.at(-1).data.date, "2026-12-01");
+  assert.match(overlay.innerHTML, /type="date" value="2026-12-01"/);
+  assert.match(overlay.innerHTML, /Bookable until 1 Dec 2026/);
+  assert.match(overlay.innerHTML, /class="time">07:00–09:00</);
+  assert.match(overlay.innerHTML, /class="time">00:00–02:00</);
+  await overlay.querySelector("button[data-book]").fire("click");
+  assert.match(card.shadowRoot.innerHTML, /Reserved Vaskemaskine 3 at Tue 1 Dec 07:00\./);
 });
 
 test("quota counts appear in section headers, not in the chip row", () => {

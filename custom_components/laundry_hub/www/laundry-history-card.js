@@ -1,4 +1,6 @@
 /* Laundry Hub: a read-only Lovelace card for the account's laundry runs. */
+import { dateTimeSettings, laundryDateTime } from "./laundry-date-time.js";
+
 const CARD_VERSION = "1.0.1";
 const CARD_TYPES = ["laundry-history-card", "laundry-history-card-v1"];
 const DEFAULT_HEIGHT = "400px";
@@ -56,12 +58,12 @@ function hasPrice(run) {
   return Number.isFinite(run.price) && /^[A-Z]{3}$/.test(run.currency);
 }
 
-function datedRuns(history) {
+function datedRuns(history, dates) {
   return history.flatMap((run) => {
     const at = run?.started || run?.finished;
     const instant = Date.parse(at);
     return Number.isFinite(instant) && typeof run?.machine === "string"
-      ? [{ run, instant, date: at.slice(0, 10) }] : [];
+      ? [{ run, instant, date: dates.dayKey(instant) }] : [];
   }).sort((a, b) => b.instant - a.instant);
 }
 
@@ -88,13 +90,17 @@ function summary(items, money) {
     .filter(Boolean).join(" · ");
 }
 
-function row({ run, date }, day, money) {
-  const start = run.started?.slice(11, 16);
-  const finish = run.finished?.slice(11, 16);
+function row({ run, instant }, dates, money) {
+  const clock = (value) => {
+    const at = Date.parse(value);
+    return Number.isFinite(at) ? dates.clock(at) : undefined;
+  };
+  const start = clock(run.started);
+  const finish = clock(run.finished);
   const range = start && finish ? `${start}–${finish}`
     : start ? `Charged ${start}` : `Finished ${finish}`;
   const duration = Number.isFinite(run.duration_min) ? `${run.duration_min} min` : null;
-  const details = [day(date), range, duration].filter(Boolean).join(" · ");
+  const details = [dates.day(instant), range, duration].filter(Boolean).join(" · ");
   return `<li class="row">
     <div><div class="machine">${escapeHtml(run.machine)}</div>
       <div class="meta">${escapeHtml(details)}</div>
@@ -156,25 +162,25 @@ class LaundryHistoryCard extends HTMLElement {
     const source = sources.length === 1 ? sources[0] : null;
     const history = source?.state !== "unavailable" && Array.isArray(source?.attributes?.history)
       ? source.attributes.history : [];
-    const locale = this._hass?.language || "en";
+    const dateTime = dateTimeSettings(this._hass);
+    const moneyLocale = this._hass?.language || "en";
     const signature = JSON.stringify([sources.length, source?.state === "unavailable", history,
-      source?.attributes?.history_truncated, this._config, locale]);
+      source?.attributes?.history_truncated, this._config, dateTime, moneyLocale]);
     if (signature === this._signature) return;
     this._signature = signature;
 
-    const monthFormat = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" });
-    const dayFormat = new Intl.DateTimeFormat(locale, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
-    const amounts = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const dates = laundryDateTime(dateTime);
+    const amounts = new Intl.NumberFormat(moneyLocale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const money = (price, currency) => `${amounts.format(price)} ${currency}`;
     const groups = new Map();
-    for (const item of datedRuns(history)) {
+    for (const item of datedRuns(history, dates)) {
       const month = item.date.slice(0, 7);
       if (!groups.has(month)) groups.set(month, []);
       groups.get(month).push(item);
     }
-    const sections = [...groups].sort(([a], [b]) => b.localeCompare(a)).map(([month, items]) => `
-      <section><h3 class="month-heading"><span class="chip">${escapeHtml(monthFormat.format(new Date(`${month}-01`)))}: ${escapeHtml(summary(items, money))}</span></h3>
-        <ul>${items.map((item) => row(item, (date) => dayFormat.format(new Date(date)), money)).join("")}</ul>
+    const sections = [...groups].sort(([a], [b]) => b.localeCompare(a)).map(([, items]) => `
+      <section><h3 class="month-heading"><span class="chip">${escapeHtml(dates.month(items[0].instant))}: ${escapeHtml(summary(items, money))}</span></h3>
+        <ul>${items.map((item) => row(item, dates, money)).join("")}</ul>
       </section>`).join("");
     const empty = sources.length > 1 ? "Choose a laundry history sensor with the entity setting."
       : source?.state === "unavailable" || (this._config.entity && !source)

@@ -30,6 +30,8 @@
  *   max_reservations: 5            (optional — how many upcoming to list)
  */
 
+import { calendarDayKey, dateTimeSettings, laundryDateTime } from "./laundry-date-time.js";
+
 const CARD_VERSION = "0.2.0";
 
 const CARD_CSS = `
@@ -111,36 +113,19 @@ const OVERLAY_CSS = `
 const DAY_MS = 86400000;
 const dayPoint = (day) => new Date(`${day}T00:00:00Z`);
 const addDays = (day, by) => new Date(dayPoint(day).getTime() + by * DAY_MS).toISOString().slice(0, 10);
-const dayKey = (date, timeZone) => {
-  const parts = new Intl.DateTimeFormat("en", {
-    year: "numeric", month: "2-digit", day: "2-digit", timeZone,
-  }).formatToParts(date);
-  return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type).value).join("-");
-};
-const dayLabel = (day) => dayPoint(day).toLocaleDateString(undefined, {
-  year: "numeric", month: "short", day: "numeric", timeZone: "UTC",
-});
-const clock = (value, timeZone) => new Date(value).toLocaleTimeString(undefined, {
-  hour: "2-digit", minute: "2-digit", timeZone,
-});
-
 const num = (value) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 
-const formatWhen = (start, end) => {
+const formatWhen = (dates, start, end) => {
   const from = new Date(start);
   if (Number.isNaN(from.getTime())) return String(start || "");
   const to = end ? new Date(end) : undefined;
-  const today = new Date();
-  const sameDay = from.toDateString() === today.toDateString();
-  const day = sameDay
-    ? "Today"
-    : from.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
-  const time = from.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const day = dates.dayKey(from) === dates.dayKey(new Date()) ? "Today" : dates.day(from);
+  const time = dates.clock(from);
   if (!to || Number.isNaN(to.getTime())) return `${day} ${time}`;
-  const toTime = to.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const toTime = dates.clock(to);
   return `${day} ${time}–${toTime}`;
 };
 
@@ -246,7 +231,7 @@ class LaundryReservationsCard extends HTMLElement {
     if (!venue) return "none";
     return JSON.stringify({
       ...venue, machines: [...venue.machines.values()], quotas: [...venue.quotas.values()],
-      reservations: this._reservations(venue),
+      reservations: this._reservations(venue), dateTime: dateTimeSettings(this._hass),
     });
   }
 
@@ -319,6 +304,7 @@ class LaundryReservationsCard extends HTMLElement {
         <div class="empty">No upcoming reservations.</div>`;
     }
     const now = Date.now();
+    const dates = laundryDateTime(dateTimeSettings(this._hass));
     return `<div class="section-title">Upcoming</div>
       ${reservations
         .map((booking) => {
@@ -326,7 +312,7 @@ class LaundryReservationsCard extends HTMLElement {
           return `<div class="reservation${active ? " active" : ""}">
             <div class="reservation-main">
               <span class="reservation-machine">${this._escape(booking.machine || "Reservation")}</span>
-              <span class="reservation-when">${this._escape(formatWhen(booking.start, booking.end))}${active ? " · now" : ""}</span>
+              <span class="reservation-when">${this._escape(formatWhen(dates, booking.start, booking.end))}${active ? " · now" : ""}</span>
             </div>
             <button class="action danger" data-cancel="${this._escape(booking.id)}"
               data-venue="${this._escape(booking.venueId)}"
@@ -462,15 +448,16 @@ class LaundryReservationsCard extends HTMLElement {
   }
 
   _forDay(modal, slots, day) {
-    return slots.filter((slot) => dayKey(new Date(slot.start), modal.timeZone) === day);
+    return slots.filter((slot) => modal.dayKey(Date.parse(slot.start)) === day);
   }
 
   async _openOverlay(venue, quota, machine, trigger) {
     if (this._busy || !quota || !machine?.bookingAvailable) return;
-    const timeZone = quota.timeZone || this._hass.config?.time_zone;
+    // The booking API takes provider calendar dates, not viewer-local instants.
+    const dayKey = calendarDayKey(quota.timeZone || dateTimeSettings(this._hass).timeZone);
     const modal = {
       machine, quotaId: quota.entityId, venueId: venue.id, entryId: venue.entryId, trigger,
-      timeZone, today: dayKey(new Date(), timeZone),
+      dayKey, today: dayKey(Date.now()),
       from: quota.window?.from, to: quota.window?.to, slots: [], loading: true,
     };
     modal.day = this._minimumDay(modal);
@@ -485,7 +472,7 @@ class LaundryReservationsCard extends HTMLElement {
         if (searchDay === modal.day) modal.slots = this._forDay(modal, slots, modal.day);
         const first = slots.find((slot) => !slot.taken && !slot.mine && Date.parse(slot.start) >= Date.now());
         if (first) {
-          modal.day = dayKey(new Date(first.start), timeZone);
+          modal.day = dayKey(Date.parse(first.start));
           modal.slots = this._forDay(modal, slots, modal.day);
           break;
         }
@@ -524,6 +511,7 @@ class LaundryReservationsCard extends HTMLElement {
     if (!modal) return;
     const holder = this._ensureOverlay();
     const escape = (value) => this._escape(value);
+    const dates = laundryDateTime(dateTimeSettings(this._hass));
     const minDay = this._minimumDay(modal);
     const locked = modal.loading || this._busy;
     const exhausted = this._venue()?.quotas.get(modal.quotaId)?.exhausted;
@@ -540,10 +528,10 @@ class LaundryReservationsCard extends HTMLElement {
             ${max} ${locked || !modal.to ? "disabled" : ""}></label>
           <button type="button" data-next="" aria-label="Next day" ${locked || !canAdvance ? "disabled" : ""}>›</button>
         </div>
-        <div class="note">${modal.to ? `Bookable until ${escape(dayLabel(modal.to))}` : "Booking window unavailable"}</div>
+        <div class="note">${modal.to ? `Bookable until ${escape(dates.calendarLabel(dayPoint(modal.to)))}` : "Booking window unavailable"}</div>
         ${exhausted ? '<div class="note">No reservations left in this category — cancel one above to free a slot.</div>' : ""}
         ${modal.error ? `<div class="note error" role="alert">${escape(modal.error)}</div>` : ""}
-        ${modal.loading ? '<div class="note" role="status">Loading slots…</div>' : this._renderModalSlots(modal, locked || exhausted)}
+        ${modal.loading ? '<div class="note" role="status">Loading slots…</div>' : this._renderModalSlots(modal, locked || exhausted, dates)}
       </section>`;
     const bind = (selector, callback) => holder.querySelector(selector)?.addEventListener("click", callback);
     holder.querySelector("button[data-close]")?.focus?.();
@@ -560,7 +548,7 @@ class LaundryReservationsCard extends HTMLElement {
     });
   }
 
-  _renderModalSlots(modal, locked) {
+  _renderModalSlots(modal, locked, dates) {
     if (!modal.slots.length) return modal.error ? "" : '<div class="note">No turns are available for this day.</div>';
     return `<div class="slots">${modal.slots.map((slot) => {
       const past = Date.parse(slot.start) < Date.now();
@@ -568,7 +556,7 @@ class LaundryReservationsCard extends HTMLElement {
       const css = slot.mine ? "mine" : slot.taken || past ? "taken" : "free";
       return `<button type="button" class="slot ${css}" data-book="" data-start="${this._escape(slot.start)}"
         ${locked || slot.taken || slot.mine || past ? "disabled" : ""}>
-        <span class="time">${this._escape(clock(slot.start, modal.timeZone))}–${this._escape(clock(slot.end, modal.timeZone))}</span>
+        <span class="time">${this._escape(dates.clock(Date.parse(slot.start)))}–${this._escape(dates.clock(Date.parse(slot.end)))}</span>
         <span class="slot-state">${state}</span></button>`;
     }).join("")}</div>`;
   }
@@ -607,7 +595,8 @@ class LaundryReservationsCard extends HTMLElement {
         return;
       }
       this._success = true;
-      this._message = `Reserved ${modal.machine.name} at ${formatWhen(start)}.`;
+      const dates = laundryDateTime(dateTimeSettings(this._hass));
+      this._message = `Reserved ${modal.machine.name} at ${formatWhen(dates, start)}.`;
       if (readFailed) this._message += " Could not reload the calendar.";
       if (this._modal === modal) {
         modal.slots = modal.slots.map((slot) => slot.start === start ? { ...slot, taken: true, mine: true } : slot);

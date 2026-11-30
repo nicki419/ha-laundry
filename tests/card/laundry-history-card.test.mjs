@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { dateTimeSettings, laundryDateTime } from "../../custom_components/laundry_hub/www/laundry-date-time.js";
 
 const cardPath = new URL("../../custom_components/laundry_hub/www/laundry-history-card.js", import.meta.url);
 const entity = "sensor.testvej_1_next_booking";
+
+// node:vm uses the process timezone, not the Home Assistant fixture's.
+process.env.TZ = "UTC";
 
 function load(stale = false) {
   class Element {
@@ -13,18 +17,22 @@ function load(stale = false) {
   class Stale extends Element {}
   const tags = new Map(stale ? [["laundry-history-card", Stale]] : []);
   const window = {};
-  vm.runInNewContext(readFileSync(cardPath, "utf8"), {
-    window, HTMLElement: Element,
+  // The vm script harness gets the real module's imports via its sandbox.
+  const source = readFileSync(cardPath, "utf8").replace(
+    'import { dateTimeSettings, laundryDateTime } from "./laundry-date-time.js";', "",
+  );
+  vm.runInNewContext(source, {
+    window, HTMLElement: Element, dateTimeSettings, laundryDateTime,
     customElements: { get: (name) => tags.get(name), define: (name, card) => tags.set(name, card) },
   });
   return { tags, window, Stale };
 }
 
-function makeCard(history, attrs = {}, config = {}, moreStates = {}) {
+function makeCard(history, attrs = {}, config = {}, moreStates = {}, hass = {}) {
   const { tags } = load();
   const card = new (tags.get("laundry-history-card-v1"))();
   card.setConfig(config);
-  card.hass = { language: "en-US", states: {
+  card.hass = { language: "en-US", config: { time_zone: "Europe/Copenhagen" }, ...hass, states: {
     [entity]: { state: "unknown", attributes: { history, ...attrs } },
     ...moreStates,
   } };
@@ -63,9 +71,23 @@ test("run rows show local weekday, machine, time range or duration, programme an
   assert.match(html, /Washer 4[\s\S]*60 min/);
 });
 
-test("months and rows sort newest first using statement-local dates", () => {
+test("history uses Home Assistant's day and month when a UTC run crosses midnight", () => {
+  assert.equal(new Intl.DateTimeFormat().resolvedOptions().timeZone, "UTC");
+  const html = render([{ machine: "Dryer", kind: "dryer", started: "2026-06-30T22:30:00Z",
+    finished: "2026-06-30T23:15:00Z" }]);
+  assert.match(html, /July 2026: 1 dry/);
+  assert.match(html, /Wed, Jul 1 · 00:30–01:15/);
+  assert.doesNotMatch(html, /June 2026/);
+});
+
+test("history uses the Home Assistant locale and falls back to the device timezone", () => {
+  const html = render(november, {}, {}, {}, { config: undefined, locale: { language: "en-GB" } });
+  assert.match(html, /Sun 29 Nov · 17:08–17:54/);
+});
+
+test("months and rows sort newest first in the configured timezone", () => {
   const html = render([
-    { machine: "Older dryer", kind: "dryer", started: "2026-10-31T23:30:00-04:00",
+    { machine: "Older dryer", kind: "dryer", started: "2026-10-31T23:30:00+02:00",
       price: 5, currency: "DKK" },
     ...november.toReversed(),
   ], { history_truncated: true });
