@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <SetBookMachineGroupResponse xmlns="http://www.rco.se/Api/Mobile">
+      <SetBookMachineGroupResult>
+        <string>2026-12-01</string>
+        <string>Vask 1</string>
+        <string>07:00</string>
+        <string>10:00</string>
+      </SetBookMachineGroupResult>
+    </SetBookMachineGroupResponse>
+  </soap:Body>
+</soap:Envelope>

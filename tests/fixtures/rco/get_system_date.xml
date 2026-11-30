@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <GetSystemDateResponse xmlns="http://www.rco.se/Api/Mobile">
+      <GetSystemDateResult>2026-11-30T09:15:00</GetSystemDateResult>
+    </GetSystemDateResponse>
+  </soap:Body>
+</soap:Envelope>

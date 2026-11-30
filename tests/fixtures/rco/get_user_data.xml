@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <GetUserDataResponse xmlns="http://www.rco.se/Api/Mobile">
+      <GetUserDataResult>
+        <MobileUnits>
+          <MobileUnit>
+            <Name>Nordre Alle 12</Name>
+            <Index>0</Index>
+            <WebbAccess>true</WebbAccess>
+            <ShowBooked>true</ShowBooked>
+            <HasInformetric>false</HasInformetric>
+            <PreChoises>
+              <MobilePreChoise>
+                <Name>Wash &amp; fold</Name>
+                <Index>0</Index>
+              </MobilePreChoise>
+            </PreChoises>
+          </MobileUnit>
+          <MobileUnit>
+            <Name>Søndre Alle 4</Name>
+            <Index>1</Index>
+            <WebbAccess>true</WebbAccess>
+            <ShowBooked>false</ShowBooked>
+            <HasInformetric>false</HasInformetric>
+            <PreChoises />
+          </MobileUnit>
+        </MobileUnits>
+      </GetUserDataResult>
+    </GetUserDataResponse>
+  </soap:Body>
+</soap:Envelope>

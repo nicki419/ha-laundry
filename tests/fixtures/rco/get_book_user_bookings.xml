@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <GetBookUserBookingsResponse xmlns="http://www.rco.se/Api/Mobile">
+      <GetBookUserBookingsResult>
+        <string>2026-11-30</string>
+        <string>Vask 2</string>
+        <string>18:00</string>
+        <string>21:00</string>
+        <string>true</string>
+      </GetBookUserBookingsResult>
+    </GetBookUserBookingsResponse>
+  </soap:Body>
+</soap:Envelope>

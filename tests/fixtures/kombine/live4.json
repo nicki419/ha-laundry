@@ -1,0 +1,44 @@
+{
+  "ReturnTime": 1764490500,
+  "ServerId": 3,
+  "Session": "sess-123",
+  "Return": 100,
+  "Location": {
+    "Id": 42,
+    "Name": "Nordre Alle 12",
+    "Address": "Nordre Alle 12, 2100 København"
+  },
+  "Machines": [
+    {
+      "Id": 1,
+      "Name": "Vask 1",
+      "State": "Running",
+      "StartTime": "2026-11-30T09:00:00",
+      "EndTime": "2026-11-30T10:30:00",
+      "Program": "Kogevask 60",
+      "Temperature": 60
+    },
+    {
+      "Id": 2,
+      "Name": "Vask 2",
+      "State": "Free"
+    },
+    {
+      "Id": 3,
+      "Name": "Tørretumbler 1",
+      "State": "Free",
+      "RemainingTime": "12:30"
+    },
+    {
+      "Id": 4,
+      "Name": "Tørretumbler 2",
+      "State": "Finished",
+      "EndTime": "2026-11-30T08:30:00"
+    },
+    {
+      "Id": 5,
+      "Name": "Mangel 1",
+      "State": "OutOfOrder"
+    }
+  ]
+}

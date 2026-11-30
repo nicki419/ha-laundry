@@ -1,0 +1,29 @@
+{
+  "ReturnTime": 1764490500,
+  "ServerId": 3,
+  "Session": "sess-123",
+  "Return": 101,
+  "User": {
+    "UserName": "nick",
+    "FullName": "Nick",
+    "Balance": "125,50",
+    "Currency": "DKK"
+  },
+  "Bookings": [
+    {
+      "Id": "b-1",
+      "Machine": "Vask 2",
+      "Start": "2026-11-30T18:00:00",
+      "End": "2026-11-30T21:00:00",
+      "CanCancel": true
+    },
+    {
+      "Id": "b-2",
+      "Machine": "Tørretumbler 1",
+      "Date": "2026-12-02",
+      "StartTime": "07:00",
+      "EndTime": "08:00",
+      "CanCancel": false
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ha-laundry"
+version = "0.1.0"
+description = "Home Assistant integration platform for communal laundromats, with pluggable provider backends"
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+authors = [{ name = "Nick", email = "20019984+nicki419@users.noreply.github.com" }]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Home Automation",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/nicki419/ha-laundry"
+Issues = "https://github.com/nicki419/ha-laundry/issues"
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "pytest-homeassistant-custom-component>=0.13",
+  "ruff>=0.6",
+]
+
+[project.entry-points."laundry_hub.providers"]
+# Third-party provider plugins register themselves here, e.g.
+# my_vendor = "my_vendor_provider:MyVendorProvider"
+
+[tool.setuptools]
+packages = ["custom_components.laundry_hub"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+  "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["custom_components/laundry_hub/www"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "C4", "SIM", "ASYNC", "RUF"]
+ignore = [
+  "E501",   # line length is enforced by the formatter, docstrings are wide on purpose
+  "B008",   # voluptuous/selector defaults in signatures are idiomatic for Home Assistant
+  "RUF001", # vendor strings legitimately contain non-ASCII letters
+  "RUF002",
+  "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "PLR2004", "ARG001", "ARG002"]
+"custom_components/laundry_hub/providers/*" = ["N802", "N815"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["custom_components"]
+
+[tool.ruff.format]
+quote-style = "double"

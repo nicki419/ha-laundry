@@ -1,0 +1,247 @@
+"""Sensor platform for Laundry Hub."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTime
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .coordinator import LaundryHubCoordinator
+from .entity import MachineEntity, VenueEntity
+from .provider import MachineState, Venue
+
+
+@dataclass(frozen=True, kw_only=True)
+class LaundryMachineSensor(SensorEntityDescription):
+    """Description of a per-machine sensor."""
+
+    value_fn: Callable[[Any], Any]
+
+
+MACHINE_SENSORS: tuple[LaundryMachineSensor, ...] = (
+    LaundryMachineSensor(
+        key="status",
+        translation_key="machine_status",
+        device_class=SensorDeviceClass.ENUM,
+        options=[state.value for state in MachineState],
+        value_fn=lambda machine: machine.state.value,
+    ),
+    LaundryMachineSensor(
+        key="remaining_time",
+        translation_key="remaining_time",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=lambda machine: (
+            round(machine.remaining.total_seconds() / 60) if machine.remaining else 0
+        ),
+    ),
+    LaundryMachineSensor(
+        key="finish_time",
+        translation_key="finish_time",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda machine: machine.available_at,
+    ),
+    LaundryMachineSensor(
+        key="program",
+        translation_key="program",
+        icon="mdi:washing-machine",
+        value_fn=lambda machine: machine.program,
+    ),
+)
+
+
+class LaundryMachineSensorEntity(MachineEntity, SensorEntity):
+    """A sensor describing one machine."""
+
+    entity_description: LaundryMachineSensor
+
+    def __init__(
+        self,
+        coordinator: LaundryHubCoordinator,
+        venue: Venue,
+        machine_id: str,
+        description: LaundryMachineSensor,
+    ) -> None:
+        """Bind the description to the machine."""
+        super().__init__(coordinator, venue, machine_id)
+        self.entity_description = description
+        self._attr_unique_id = f"{self.entry_id}_{venue.id}_{machine_id}_{description.key}"
+
+    @property
+    def native_value(self) -> Any:
+        """Return the described value for this machine."""
+        machine = self.machine
+        if machine is None:
+            return None
+        return self.entity_description.value_fn(machine)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return provider detail for the machine."""
+        machine = self.machine
+        return {
+            **self.extra_state_attributes_common,
+            "venue_id": self.venue.id,
+            "venue": self.venue.name,
+            "machine_id": self.machine_id,
+            "kind": machine.kind.value if machine else None,
+            "raw_status": machine.raw_status if machine else None,
+            "booked_by_me": machine.booked_by_me if machine else None,
+            "available_at": machine.available_at.isoformat()
+            if machine and machine.available_at
+            else None,
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class LaundryVenueSensor(SensorEntityDescription):
+    """Description of a per-venue sensor."""
+
+    value_fn: Callable[[LaundryHubCoordinator, Venue], Any]
+
+
+VENUE_SENSORS: tuple[LaundryVenueSensor, ...] = (
+    LaundryVenueSensor(
+        key="balance",
+        translation_key="balance",
+        device_class=SensorDeviceClass.MONETARY,
+        state_class=SensorStateClass.TOTAL,
+        value_fn=lambda coordinator, venue: _balance(coordinator),
+    ),
+    LaundryVenueSensor(
+        key="available_machines",
+        translation_key="available_machines",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:washing-machine",
+        value_fn=lambda coordinator, venue: len(
+            [
+                m
+                for m in coordinator.data.machines_for(venue.id)
+                if m.state is MachineState.AVAILABLE
+            ]
+        ),
+    ),
+    LaundryVenueSensor(
+        key="next_booking",
+        translation_key="next_booking",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        icon="mdi:calendar-clock",
+        value_fn=lambda coordinator, venue: _next_booking(coordinator, venue),
+    ),
+)
+
+
+def _balance(coordinator: LaundryHubCoordinator) -> Any:
+    """Return the account balance as a float (Home Assistant wants numbers)."""
+    balance = coordinator.data.account.balance
+    return None if balance is None else float(balance)
+
+
+def _next_booking(coordinator: LaundryHubCoordinator, venue: Venue) -> datetime | None:
+    """Return the start of the next not-yet-finished booking."""
+    upcoming = [
+        r
+        for r in coordinator.data.reservations_for(venue.id)
+        if not r.is_past(coordinator.data.fetched_at)
+    ]
+    return upcoming[0].start if upcoming else None
+
+
+class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
+    """A sensor describing one laundry room or the account."""
+
+    entity_description: LaundryVenueSensor
+
+    def __init__(
+        self,
+        coordinator: LaundryHubCoordinator,
+        venue: Venue,
+        description: LaundryVenueSensor,
+    ) -> None:
+        """Bind the description to the venue."""
+        super().__init__(coordinator, venue)
+        self.entity_description = description
+        self._attr_unique_id = f"{self.entry_id}_{venue.id}_{description.key}"
+
+    @property
+    def native_value(self) -> Any:
+        """Return the described value for this venue."""
+        return self.entity_description.value_fn(self.coordinator, self.venue)
+
+    @property
+    def available(self) -> bool:
+        """Return False when the venue vanished from the provider."""
+        return super().available and self.venue_available
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return venue and account detail."""
+        account = self.coordinator.data.account
+        bookings = self.coordinator.data.reservations_for(self.venue.id)
+        return {
+            **self.extra_state_attributes_common,
+            "venue_id": self.venue.id,
+            "balance": str(account.balance) if account.balance is not None else None,
+            "balance_display": account.balance_display(),
+            "bookings": [
+                {
+                    "id": reservation.id,
+                    "machine": reservation.machine_name,
+                    "start": reservation.start.isoformat(),
+                    "end": reservation.end.isoformat(),
+                    "can_cancel": reservation.can_cancel,
+                }
+                for reservation in bookings
+            ],
+        }
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Create the sensors for every selected venue and every machine."""
+    runtime = entry.runtime_data
+    coordinator = runtime.coordinator
+    snapshot = coordinator.data
+    capabilities = coordinator.capabilities
+
+    entities: list[SensorEntity] = []
+    for venue in snapshot.venues:
+        if venue.id not in runtime.venues:
+            continue
+        if capabilities.get("balance"):
+            entities.extend(
+                LaundryVenueSensorEntity(coordinator, venue, description)
+                for description in VENUE_SENSORS
+                if description.key != "balance" or capabilities.get("balance")
+            )
+        else:
+            entities.extend(
+                LaundryVenueSensorEntity(coordinator, venue, description)
+                for description in VENUE_SENSORS
+                if description.key != "balance"
+            )
+        for machine in snapshot.machines_for(venue.id):
+            for description in MACHINE_SENSORS:
+                if description.key == "program" and not capabilities.get("machine_programs"):
+                    continue
+                entities.append(
+                    LaundryMachineSensorEntity(coordinator, venue, machine.id, description)
+                )
+    async_add_entities(entities)

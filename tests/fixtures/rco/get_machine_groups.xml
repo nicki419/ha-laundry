@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <GetMachineGroupsResponse xmlns="http://www.rco.se/Api/Mobile">
+      <GetMachineGroupsResult>
+        <SelectionObjectsAndObjectStatus>
+          <Selection>
+            <Name>Nordre Alle 12</Name>
+            <SymbolId>1</SymbolId>
+          </Selection>
+          <BookObjects>
+            <BookableObjects>
+              <BookObject>
+                <Name>Vask 1</Name>
+                <BookedByMe>false</BookedByMe>
+                <GroupStatus>0</GroupStatus>
+              </BookObject>
+              <MachineStatus>
+                <Machine>
+                  <MachineName>Vask 1</MachineName>
+                  <Status>Upptagen</Status>
+                  <StartTime>2026-11-30T09:00:00</StartTime>
+                  <ReadyTime>2026-11-30T10:30:00</ReadyTime>
+                </Machine>
+              </MachineStatus>
+            </BookableObjects>
+            <BookableObjects>
+              <BookObject>
+                <Name>Torktumlare 1</Name>
+                <BookedByMe>true</BookedByMe>
+                <GroupStatus>0</GroupStatus>
+              </BookObject>
+              <MachineStatus>
+                <Machine>
+                  <MachineName>Torktumlare 1</MachineName>
+                  <Status>Ledig</Status>
+                  <StartTime>-</StartTime>
+                  <ReadyTime>-</ReadyTime>
+                </Machine>
+              </MachineStatus>
+            </BookableObjects>
+            <BookableObjects>
+              <BookObject>
+                <Name>Mangel 1</Name>
+                <BookedByMe>false</BookedByMe>
+                <GroupStatus>2</GroupStatus>
+              </BookObject>
+              <MachineStatus>
+                <Machine>
+                  <MachineName>Mangel 1</MachineName>
+                  <Status>Fel</Status>
+                  <StartTime>-</StartTime>
+                  <ReadyTime>-</ReadyTime>
+                </Machine>
+              </MachineStatus>
+            </BookableObjects>
+          </BookObjects>
+        </SelectionObjectsAndObjectStatus>
+      </GetMachineGroupsResult>
+    </GetMachineGroupsResponse>
+  </soap:Body>
+</soap:Envelope>

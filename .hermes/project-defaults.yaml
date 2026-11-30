@@ -1,0 +1,26 @@
+# Project defaults for ha-laundry — answers given by Nick 2026-11-30.
+# Reused by Hermes whenever it works in this repo.
+repo: ha-laundry
+stack: >
+  Home Assistant custom integration (Python 3.13+), no server, no external runtime.
+  Providers are plugins; tested offline against recorded fixtures.
+autonomy: >
+  Work autonomously. Commit logical steps directly to main, and for larger slices
+  open a PR against main and merge it yourself once CI is green. Report at the end
+  of a phase, not per commit.
+commit_policy: conventional commits, direct-to-main for scaffolding, PR+self-merge for feature slices
+verification_bar: >
+  Strict. pytest with mocked/recorded API fixtures must pass, ruff clean, the local
+  integration validator (manifest/translations/services) must pass, and the component
+  must import and set up inside the real Home Assistant test harness.
+reverse_engineering: >
+  Static only: decompile the vendor APKs, document the API from code, build clients
+  against documented shapes with fixtures. No live account probing, no MITM capture.
+scope_guard: >
+  No cloud service, no proxy, no scraping of vendor web UIs at runtime. Providers talk
+  only to the API endpoints the vendor apps themselves use.
+conventions:
+  - never break the provider contract without bumping PROVIDER_API_VERSION
+  - every public provider method gets a fixture-based test
+  - user-facing strings live in strings.json + translations/en.json
+  - no network calls in tests, ever

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <LoginResponse xmlns="http://www.rco.se/Api/Mobile">
+      <LoginResult>7d1f2c9e-0a55-4c1b-9d2e-5f4b8a6c3e11</LoginResult>
+    </LoginResponse>
+  </soap:Body>
+</soap:Envelope>

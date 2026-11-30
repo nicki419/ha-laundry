@@ -1,0 +1,135 @@
+{
+  "title": "Laundry Hub",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose a laundry provider",
+        "description": "Pick the service your laundry room uses. Providers are plugins: install another one to see it here.",
+        "data": {
+          "provider": "Provider"
+        }
+      },
+      "credentials": {
+        "title": "{provider} credentials",
+        "description": "The same login you use in the vendor's app.",
+        "data": {
+          "base_url": "Server address",
+          "system_name": "System name",
+          "username": "Username",
+          "password": "Password",
+          "session": "Session id",
+          "language": "Language",
+          "timezone": "Venue timezone"
+        }
+      },
+      "venues": {
+        "title": "Laundry rooms",
+        "description": "Choose which laundry rooms to add and name this account.",
+        "data": {
+          "name": "Account name",
+          "venues": "Laundry rooms"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "The provider rejected the stored credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The provider rejected those credentials.",
+      "cannot_connect": "Cannot reach the provider. Check the address and your network.",
+      "unknown": "Unexpected error. See the Home Assistant log.",
+      "no_providers": "No provider plugins are installed."
+    },
+    "abort": {
+      "already_configured": "This account is already set up.",
+      "no_venues": "The account has no laundry rooms to add.",
+      "reauth_successful": "Credentials updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Laundry Hub options",
+        "data": {
+          "venues": "Laundry rooms",
+          "scan_interval": "Poll interval",
+          "currency": "Currency",
+          "notify_target": "Notification target",
+          "notify_on_finish": "Notify when a cycle finishes",
+          "notify_on_available": "Notify when a machine becomes free",
+          "notify_on_booking": "Notify about bookings"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "machine_status": {
+        "name": "Status",
+        "state": {
+          "available": "Available",
+          "reserved": "Reserved",
+          "running": "Running",
+          "finished": "Finished",
+          "out_of_order": "Out of order",
+          "offline": "Offline",
+          "unknown": "Unknown"
+        }
+      },
+      "remaining_time": {"name": "Remaining time"},
+      "finish_time": {"name": "Finish time"},
+      "program": {"name": "Program"},
+      "balance": {"name": "Balance"},
+      "available_machines": {"name": "Available machines"},
+      "next_booking": {"name": "Next booking"}
+    },
+    "binary_sensor": {
+      "in_use": {"name": "In use"},
+      "available": {"name": "Available"},
+      "finished": {"name": "Finished"},
+      "needs_attention": {"name": "Needs attention"}
+    },
+    "button": {
+      "book": {"name": "Book"},
+      "refresh": {"name": "Refresh"},
+      "cancel_next_booking": {"name": "Cancel next booking"}
+    },
+    "calendar": {
+      "bookings": {"name": "Bookings"}
+    }
+  },
+  "services": {
+    "book": {
+      "name": "Book a machine",
+      "description": "Book the next free slot on a machine.",
+      "fields": {
+        "entry_id": {"name": "Account", "description": "Which Laundry Hub account to use."},
+        "machine_id": {"name": "Machine", "description": "Machine id from the sensor attributes."},
+        "venue_id": {"name": "Laundry room", "description": "Laundry room id."},
+        "start": {"name": "Start", "description": "Requested start time."},
+        "duration": {"name": "Duration", "description": "Slot length in minutes."}
+      }
+    },
+    "cancel": {
+      "name": "Cancel a booking",
+      "description": "Cancel one of your reservations.",
+      "fields": {
+        "entry_id": {"name": "Account", "description": "Which Laundry Hub account to use."},
+        "reservation_id": {"name": "Reservation", "description": "Reservation id."},
+        "venue_id": {"name": "Laundry room", "description": "Laundry room id."}
+      }
+    },
+    "refresh": {
+      "name": "Refresh now",
+      "description": "Poll the provider immediately.",
+      "fields": {
+        "entry_id": {"name": "Account", "description": "Poll only this account."}
+      }
+    }
+  }
+}
