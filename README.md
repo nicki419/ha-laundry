@@ -30,8 +30,9 @@ Home Assistant  ──►  laundry_hub (core)  ──►  provider plugin  ─�
 - **Notifications** — cycle finished, machine became free, booking starting
   soon. Routed to any `notify.*` service, falling back to a persistent
   notification so nothing is silently lost.
-- **A dashboard card** — a dependency-free Lovelace card showing the machine
-  board, balance and next booking, with book/cancel buttons.
+- **Dashboard cards** — the machine board shows live machine status, room
+  alerts and balance; tap a tile for details. Use the separate Laundry
+  Reservations card to book or cancel a reservation.
 - **No server, no cloud account of ours** — the integration talks to the same
   endpoints the vendor app talks to, from Home Assistant.
 

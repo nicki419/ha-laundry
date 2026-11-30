@@ -2,9 +2,8 @@
  * Laundry Hub card — dependency-free Lovelace card.
  *
  * Shows one laundry room (or several): machine tiles with live state and a
- * countdown, the account balance, and a book action per machine. Everything is
- * read from entity attributes published by the Laundry Hub integration, so no
- * extra backend is involved.
+ * countdown, plus room alerts and the account balance. The tiles open machine
+ * details. All data comes from entity attributes published by Laundry Hub.
  *
  * Config:
  *   type: custom:laundry-hub-card
@@ -56,7 +55,7 @@ const STATE_ICON = {
   unknown: "mdi:help-circle-outline",
 };
 
-const CARD_VERSION = "0.6.0";
+const CARD_VERSION = "0.6.1";
 
 /**
  * Styles for the machine dialog, which is mounted on document.body (outside the
@@ -115,22 +114,12 @@ const CARD_CSS = `
     background: var(--card-background-color); position: relative;
     align-content: start;
   }
-  .machine .actions { margin-top: auto; }
   .machine-name { font-weight: 500; font-size: 0.95rem; color: var(--primary-text-color); }
   .machine-kind { font-size: 0.72rem; color: var(--secondary-text-color); text-transform: capitalize; }
   .machine-state { display: flex; align-items: center; gap: 4px; font-size: 0.8rem; color: var(--primary-text-color); }
   .machine-state ha-icon { --mdc-icon-size: 16px; color: var(--machine-color); }
   .countdown { font-variant-numeric: tabular-nums; font-size: 1.05rem; font-weight: 600; color: var(--primary-text-color); }
   .meta { font-size: 0.72rem; color: var(--secondary-text-color); }
-  .actions { display: flex; gap: 6px; margin-top: 4px; }
-  button.action {
-    flex: 1; font: inherit; font-size: 0.78rem; cursor: pointer;
-    padding: 5px 8px; border-radius: 8px; border: 1px solid var(--divider-color, rgba(127,127,127,0.3));
-    background: var(--secondary-background-color, rgba(127,127,127,0.1));
-    color: var(--primary-text-color);
-  }
-  button.action:hover { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
-  button.action:disabled { opacity: 0.45; cursor: not-allowed; }
   .empty { color: var(--secondary-text-color); font-size: 0.85rem; }
   .group-title { font-size: 0.78rem; font-weight: 500; letter-spacing: 0.02em;
     text-transform: uppercase; color: var(--secondary-text-color); margin: 14px 0 8px; }
@@ -161,7 +150,6 @@ const CARD_CSS = `
     background: var(--error-color, #db4437); color: var(--text-primary-color, #fff);
   }
   .machine-alert ha-icon { --mdc-icon-size: 13px; }
-  .error { color: var(--error-color, #db4437); font-size: 0.8rem; margin-top: 8px; }
 `;
 
 class LaundryHubCard extends HTMLElement {
@@ -235,7 +223,6 @@ class LaundryHubCard extends HTMLElement {
         venues.set(attrs.venue_id, {
           id: attrs.venue_id,
           name: attrs.venue || attrs.venue_id,
-          entryId: attrs.entry_id,
           account: attrs.account || attrs.provider_name,
           machines: new Map(),
           balance: undefined,
@@ -291,10 +278,6 @@ class LaundryHubCard extends HTMLElement {
             ? attrs.program
             : undefined,
         rawStatus: attrs.raw_status,
-        bookable: attrs.bookable !== false,
-        // A provider that cannot book (capabilities.booking=False) must not offer
-        // the button at all; a greyed-out Book on every tile reads as a broken card.
-        bookingAvailable: attrs.booking_available !== false,
         // A run is "mine" when the provider says the machine is booked/started by
         // this account. `booked_by_me` is the contract's field; `mine` is accepted
         // for providers that expose a dedicated flag.
@@ -681,11 +664,6 @@ class LaundryHubCard extends HTMLElement {
                 .join("")}</div>`
             : ""
         }
-        ${machine.bookingAvailable ? `<div class="actions">
-          <button class="action" data-book="${this._escape(machine.id)}" data-venue="${this._escape(venue.id)}"
-            data-entry="${this._escape(venue.entryId || "")}"
-            ${machine.bookable && machine.state === "available" ? "" : "disabled"}>Book</button>
-        </div>` : ""}
       </div>`;
   }
 
@@ -760,14 +738,8 @@ class LaundryHubCard extends HTMLElement {
     if (select) {
       select.addEventListener("change", (event) => this._selectVenue(event.target.value));
     }
-    this.shadowRoot.querySelectorAll("button[data-book]").forEach((button) => {
-      button.addEventListener("click", () => this._book(button));
-    });
     this.shadowRoot.querySelectorAll("[data-detail]").forEach((tile) => {
-      tile.addEventListener("click", (event) => {
-        if (event.target.closest("button")) return;
-        this._toggleDetail(tile.getAttribute("data-detail"));
-      });
+      tile.addEventListener("click", () => this._toggleDetail(tile.getAttribute("data-detail")));
     });
     this.shadowRoot.querySelectorAll("[data-close-detail]").forEach((trigger) => {
       trigger.addEventListener("click", () => this._closeDetail());
@@ -814,37 +786,6 @@ class LaundryHubCard extends HTMLElement {
     } catch (error) {
       window.location.href = target;
     }
-  }
-
-  async _book(button) {
-    const machineId = button.getAttribute("data-book");
-    const venueId = button.getAttribute("data-venue");
-    const entryId = button.getAttribute("data-entry");
-    button.disabled = true;
-    try {
-      await this._hass.callService("laundry_hub", "book", {
-        entry_id: entryId || undefined,
-        machine_id: machineId,
-        venue_id: venueId || undefined,
-      });
-    } catch (err) {
-      this._showError(`Booking failed: ${err.message || err}`);
-    } finally {
-      button.disabled = false;
-    }
-  }
-
-  _showError(message) {
-    const card = this.shadowRoot.querySelector("ha-card");
-    if (!card) return;
-    let node = card.querySelector(".error");
-    if (!node) {
-      node = document.createElement("div");
-      node.className = "error";
-      card.appendChild(node);
-    }
-    node.textContent = message;
-    window.setTimeout(() => node && node.remove(), 8000);
   }
 
   // -- time helpers -----------------------------------------------------

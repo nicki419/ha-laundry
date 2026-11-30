@@ -62,7 +62,7 @@ class FakeShadowRoot {
       "button[data-show-all]": /<button\b[^>]*\sdata-show-all\b[^>]*>/,
       "button[data-toggle-all]": /<button\b[^>]*\sdata-toggle-all\b[^>]*>/,
       "button[data-cancel]": /<button\b[^>]*\sdata-cancel\b[^>]*>/,
-      "button[data-book]": /<button\b[^>]*\sdata-book\b[^>]*>/,
+      "[data-detail]": /<div\b[^>]*\sdata-detail="[^"]*"[^>]*>/,
       ".booking": /<div\b[^>]* class="booking"[^>]*>/,
       ".booking-text": /<div\b[^>]* class="booking-text"[^>]*>/,
     }[selector]?.exec(this._html)?.[0];
@@ -490,33 +490,24 @@ test("the expand button reveals every machine without leaving the card", () => {
   assert.equal(machineIds(card.shadowRoot.innerHTML).length, 1, "collapses again");
 });
 
-test("Book is hidden entirely when the provider cannot book", () => {
-  const hass = makeHass([
-    venueSensor("room", "Laundry room", "Mock account", 1),
-    machineSensor("room", "Laundry room", "m1", "Washer 1", "available", {
-      attributes: { booking_available: false },
-    }),
-  ]);
-  const { Card } = loadCard();
-  const card = new Card();
-  card.setConfig({ type: "custom:laundry-hub-card" });
-  card.hass = hass;
-  assert.ok(!card.shadowRoot.innerHTML.includes("data-book"), "no Book button when booking is disabled");
-});
-
-test("Book stays available when the provider can book", () => {
-  const hass = makeHass([
-    venueSensor("room", "Laundry room", "Mock account", 1),
-    machineSensor("room", "Laundry room", "m1", "Washer 1", "available", {
-      attributes: { booking_available: true },
-    }),
-  ]);
-  const { Card } = loadCard();
-  const card = new Card();
-  card.setConfig({ type: "custom:laundry-hub-card" });
-  card.hass = hass;
-  assert.ok(card.shadowRoot.innerHTML.includes("data-book"));
-});
+for (const bookingAvailable of [false, true]) {
+  test(`machine tiles have no booking controls when booking_available is ${bookingAvailable}`, () => {
+    const attributes = { booking_available: bookingAvailable };
+    const runningAttrs = { ...attributes, booked_by_me: true };
+    const states = [
+      venueSensor("room", "Laundry room", "Mock account", 3),
+      machineSensor("room", "Laundry room", "m1", "Washer 1", "available", { attributes }),
+      machineSensor("room", "Laundry room", "m2", "Dryer 1", "running", { kind: "dryer", attributes: runningAttrs }),
+      machineSensor("room", "Laundry room", "m3", "Ironer 1", "out_of_order", { kind: "ironer", attributes }),
+    ];
+    for (const runningOnly of [false, true]) {
+      const { card } = renderCard(states, { running_only: runningOnly });
+      const { innerHTML } = card.shadowRoot;
+      assert.deepEqual(machineIds(innerHTML), runningOnly ? ["m2"] : ["m1", "m2", "m3"]);
+      assert.doesNotMatch(innerHTML, /\bdata-book\b|>\s*Book\s*</i);
+    }
+  });
+}
 
 test("upcoming reservations leave no trace on the machine board", () => {
   const room = venueSensor("room", "Laundry room", "Mock account", 1);
@@ -554,9 +545,6 @@ test("upcoming reservations leave no trace on the machine board", () => {
   assert.doesNotMatch(root.innerHTML, /\bdata-cancel\b|Upcoming Washer|next booking|upcoming reservations|>\s*reservations\s*<|>\s*cancel\s*<|release the slot|cannot be cancelled/i);
   assert.equal(root.innerHTML, withoutReservations.shadowRoot.innerHTML,
     "an upcoming reservation should not change the rendered board, including any time or heading");
-
-  root.querySelector("button[data-book]").fire("click");
-  assert.deepEqual(serviceCalls, ["laundry_hub/book"], "the machine's Book action still works");
 });
 
 test("washers and dryers are listed as separate groups", () => {
@@ -635,14 +623,28 @@ test("clicking a machine opens a dialog mounted on the page, not the card", () =
       },
     }),
   ];
-  const { Card, document: doc } = loadCard();
+  const serviceCalls = [];
+  const navigation = [];
+  const location = { href: "/lovelace/laundry" };
+  const { Card, document: doc } = loadCard({
+    window: {
+      history: { pushState: (...args) => navigation.push(args) },
+      dispatchEvent: (event) => navigation.push(event.type),
+      location,
+    },
+  });
   const card = new Card();
   card.setConfig({ type: "custom:laundry-hub-card" });
-  card.hass = makeHass(states);
+  const hass = makeHass(states);
+  hass.callService = async (...args) => { serviceCalls.push(args); };
+  card.hass = hass;
 
   assert.equal(doc.body.children.length, 0, "nothing is mounted before a click");
 
-  card._toggleDetail("room:m1");
+  card.shadowRoot.querySelector("[data-detail]").fire("click", { target: { closest: () => null } });
+  assert.deepEqual(serviceCalls, [], "a tile click does not call any service");
+  assert.deepEqual(navigation, [], "a tile click does not trigger navigation");
+  assert.equal(location.href, "/lovelace/laundry");
   assert.equal(doc.body.children.length, 1, "one overlay is mounted on the page");
   const overlay = doc.body.children[0];
   assert.match(overlay.style.cssText, /position:fixed/, "the overlay is fixed to the viewport");
