@@ -689,11 +689,15 @@ class KombineFlexProvider(LaundryProvider):
         rules = self._parse_booking_rules(bookings, venues, machines, calendar=calendar)
         matches = [
             reservation
-            for reservation in self._own_bookings(bookings, venues, machines, rules, datetime.now(UTC))
+            for reservation in self._own_bookings(
+                bookings, venues, machines, rules, datetime.now(UTC)
+            )
             if reservation.id == reservation_id
             and (venue_id is None or reservation.venue_id == venue_id)
         ]
-        token = matches[0].extra.get("session") if len(matches) == 1 and matches[0].can_cancel else None
+        token = (
+            matches[0].extra.get("session") if len(matches) == 1 and matches[0].can_cancel else None
+        )
         if token is None:
             raise LaundryNotFoundError("No matching cancellable e-vaskeri reservation")
         await self._get("User/Bookings4", session=token, action_result=RETURN_CANCELLED)
@@ -720,8 +724,7 @@ class KombineFlexProvider(LaundryProvider):
             found = [
                 machine
                 for machine in machines
-                if machine.name.strip() == name
-                and (not venue_ids or machine.venue_id in venue_ids)
+                if machine.name.strip() == name and (not venue_ids or machine.venue_id in venue_ids)
             ]
             if len(found) == 1:
                 venue_id, machine_id = found[0].venue_id, found[0].id
@@ -736,19 +739,27 @@ class KombineFlexProvider(LaundryProvider):
                     venue_id = slugify(self._server_name or "laundry")
                 else:
                     venue_id = ""
-            first, last = _reservation_window(rules, venue_id, machine_id, name, book.get("CalendarId"))
+            first, last = _reservation_window(
+                rules, venue_id, machine_id, name, book.get("CalendarId")
+            )
             day = _upcoming_date(book, local_today, first, last)
             time_label = str(info[1]) if len(info) > 1 else ""
             clock = re.search(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", time_label)
             if day is None or clock is None:
                 _LOGGER.warning(
                     "Cannot resolve e-vaskeri reservation for %r (DayName=%r, Day=%r, Month=%r, time=%r)",
-                    name, book.get("DayName"), book.get("Day"), book.get("Month"), time_label,
+                    name,
+                    book.get("DayName"),
+                    book.get("Day"),
+                    book.get("Month"),
+                    time_label,
                 )
                 continue
             h1, m1, h2, m2 = map(int, clock.groups())
             if h1 > 23 or m1 > 59 or h2 > 24 or m2 > 59 or (h2 == 24 and m2 != 0):
-                _LOGGER.warning("Invalid time %r for e-vaskeri reservation for %r on %s", time_label, name, day)
+                _LOGGER.warning(
+                    "Invalid time %r for e-vaskeri reservation for %r on %s", time_label, name, day
+                )
                 continue
             local_midnight = datetime.combine(day, datetime.min.time(), tzinfo=self._tz)
             start = local_midnight + timedelta(hours=h1, minutes=m1)
@@ -756,7 +767,12 @@ class KombineFlexProvider(LaundryProvider):
             if end < start:
                 end += timedelta(days=1)
             yield _make_reservation(
-                venue_id, machine_id, name, start, end, now,
+                venue_id,
+                machine_id,
+                name,
+                start,
+                end,
+                now,
                 can_cancel=book.get("Text") == "Slet",
                 session=_action_session(book.get("Session")),
             )
@@ -1625,7 +1641,11 @@ def _upcoming_date(
     lower = max(today, first) if first else today
     upper = last if last else date(min(lower.year + 1, date.max.year), 12, 31)
     offset = {
-        "i dag": 0, "i aften": 0, "i morgen": 1, "i morgen aften": 1, "i overmorgen": 2,
+        "i dag": 0,
+        "i aften": 0,
+        "i morgen": 1,
+        "i morgen aften": 1,
+        "i overmorgen": 2,
     }.get(label)
     relative = today + timedelta(days=offset) if offset is not None else None
     if month is None or day is None:

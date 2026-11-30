@@ -349,7 +349,9 @@ async def test_upcoming_date_is_independent_of_label_and_board_match(variant, ca
     bookings = load_json("kombine/bookings5_with_reservation.json")
     row = load_json("kombine/upcoming_reservation_variants.json")[variant]
     bookings["Sections"][0] = {
-        "Name": None, "Title": "Dine kommende reservationer", "Rows": [row],
+        "Name": None,
+        "Title": "Dine kommende reservationer",
+        "Rows": [row],
     }
     live = load_json("kombine/live5.json")
     live["Sections"][0]["Rows"][0]["Units"].append(
@@ -360,7 +362,8 @@ async def test_upcoming_date_is_independent_of_label_and_board_match(variant, ca
     await provider.async_connect()
     snapshot = await provider.async_fetch_snapshot()
     assert [(rule.label, rule.remaining) for rule in snapshot.reservation_rules] == [
-        ("Vaskemaskine 2 - 6", 1), ("Vaskemaskine 7", 2),
+        ("Vaskemaskine 2 - 6", 1),
+        ("Vaskemaskine 7", 2),
     ]
     (reservation,) = snapshot.reservations
     expected_day = 2 if variant == "weekday" else 1
