@@ -7,6 +7,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import pytest
+from freezegun import freeze_time
 from support import load_text, rco_session
 
 from custom_components.laundry_hub.provider import (
@@ -136,8 +137,14 @@ async def test_missing_password_fails_early() -> None:
 
 
 # -- snapshot ------------------------------------------------------------
+@freeze_time("2026-11-30 09:00:00")
 async def test_snapshot_maps_machines_venues_and_balance() -> None:
-    """A full poll produces normalised venues, machines, balance and bookings."""
+    """A full poll produces normalised venues, machines, balance and bookings.
+
+    Time is frozen at a point inside the recorded fixtures: the snapshot derives
+    ``remaining`` from "now" versus the vendor's ready time, so a live clock
+    would make the assertion rot the moment the fixture dates pass.
+    """
     provider = _provider()
     await provider.async_connect()
     snapshot = await provider.async_fetch_snapshot()

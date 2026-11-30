@@ -17,6 +17,7 @@ class FakeResponse:
 
     body: Any
     status: int = 200
+    headers: dict[str, str] = field(default_factory=dict)
 
     async def text(self) -> str:
         """Return the body as text (dict/list fixtures are serialised)."""

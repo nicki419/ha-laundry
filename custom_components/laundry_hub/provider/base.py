@@ -192,6 +192,26 @@ class LaundryConnectionError(LaundryError):
     """The provider could not be reached."""
 
 
+class LaundryRateLimitedError(LaundryConnectionError):
+    """The provider asked us to slow down (HTTP 429, or a 403 block page).
+
+    ``retry_after`` carries the upstream ``Retry-After`` value in seconds when
+    the server sent one, and ``status`` the HTTP status that triggered it.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        """Store the upstream status and the requested cool-down."""
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+
+
 class LaundryAuthError(LaundryError):
     """Credentials were rejected or the session expired."""
 

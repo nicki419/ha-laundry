@@ -123,6 +123,31 @@ automations without polling:
 - `laundry_hub_machine_available`
 - `laundry_hub_booking_created` / `laundry_hub_booking_cancelled`
 
+## Polling and rate limits
+
+Neither vendor publishes a rate limit, so the integration assumes a conservative
+one and enforces it itself: **60 requests per minute and a 20-request burst per
+upstream host**, shared by every account that points at that host. Polls default
+to every **120 s** (configurable per account, 30–3600 s) with ±10 % jitter and a
+start-up stagger, so several accounts do not align.
+
+On `429`/`403` the client backs off exponentially (honouring `Retry-After` when
+present, capped at 15 min), logs at warning level, and the account's poll
+interval stretches to at most one poll per hour until a poll succeeds again.
+`502/503/504` are retried the same way and then reported as a normal connection
+error. Nothing ever retries without at least a one-second delay.
+
+| Knob | Where | Default |
+|---|---|---|
+| `scan_interval` | options flow | 120 s |
+| `requests_per_minute` | options flow / `LAUNDRY_HUB_REQUESTS_PER_MINUTE` | 60 |
+| `request_timeout` | options flow / `LAUNDRY_HUB_REQUEST_TIMEOUT` | 20 s |
+| burst, retries, jitter, pacing | environment | 20, 2, 0.10, on |
+
+The audit (every loop, its interval, the upstream limit it is compared against
+and the worst-case request math) is in
+[`docs/rate-limiting.md`](docs/rate-limiting.md).
+
 ## Writing a provider
 
 A provider is one class. No Home Assistant code is required — the config flow,
@@ -170,6 +195,7 @@ custom_components/laundry_hub/
   providers/
     kombine_flex.py # Nortec e-vaskeri (dk.nortec.elaundry)
     rco_vision.py   # Electrolux Vision Mobile (com.electrolux.visionmobile)
+  transport.py      # pacing, retries and backoff shared by every provider
   coordinator.py    # polling, state-transition detection, notifications
   config_flow.py    # provider-driven forms, reauth, options
   sensor.py binary_sensor.py button.py calendar.py

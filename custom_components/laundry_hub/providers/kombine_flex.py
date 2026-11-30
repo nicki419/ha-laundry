@@ -63,6 +63,7 @@ from ..provider.base import (
     parse_decimal,
     slugify,
 )
+from ..transport import HttpTransport, settings_from
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -224,6 +225,11 @@ class KombineFlexProvider(LaundryProvider):
         if not base.startswith(("http://", "https://")):
             base = f"https://{base}"
         self._base_url = base
+        self._transport = HttpTransport(
+            session,
+            key=urlparse(self._base_url).netloc.lower() or self.provider_id,
+            settings=settings_from(options),
+        )
         self._username = str(config.get("username", "") or "").strip()
         self._password = str(config.get("password", "") or "")
         self._language = str(config.get("language") or "da-DK")
@@ -272,16 +278,11 @@ class KombineFlexProvider(LaundryProvider):
             "X-Requested-With": "XMLHttpRequest",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
-            "User-Agent": "LaundryHub/0.1 (+Home Assistant)",
         }
-        try:
-            response = await self.session.get(url, headers=headers)
-        except Exception as err:
-            raise LaundryConnectionError(f"Cannot reach {urlparse(url).netloc}: {err}") from err
-        status = getattr(response, "status", 200)
-        text = await response.text()
-        if status >= 400:
-            raise LaundryConnectionError(f"{endpoint} failed with HTTP {status}")
+        response = await self._transport.async_request("GET", url, headers=headers)
+        text = response.text
+        if response.status >= 400:
+            raise LaundryConnectionError(f"{endpoint} failed with HTTP {response.status}")
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as err:

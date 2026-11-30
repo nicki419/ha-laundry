@@ -46,6 +46,7 @@ from ..provider.base import (
     parse_decimal,
     slugify,
 )
+from ..transport import HttpTransport, settings_from
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -174,6 +175,11 @@ class RcoVisionProvider(LaundryProvider):
         """Normalise the endpoint address and remember credentials."""
         super().__init__(config, session=session, options=options)
         self._endpoint = self._build_endpoint(str(config.get("base_url", "")).strip())
+        self._transport = HttpTransport(
+            session,
+            key=urlparse(self._endpoint).netloc.lower() or self.provider_id,
+            settings=settings_from(options),
+        )
         self._system_name = str(config.get("system_name", "") or "").strip()
         self._username = str(config.get("username", "") or "").strip()
         self._password = str(config.get("password", "") or "")
@@ -251,16 +257,13 @@ class RcoVisionProvider(LaundryProvider):
             "Content-Type": "text/xml; charset=utf-8",
             "Cache-Control": "no-cache",
             "SOAPAction": f'"{SOAP_NAMESPACE}/{operation}"',
-            "User-Agent": "LaundryHub/0.1 (+Home Assistant)",
         }
-        try:
-            response = await self.session.post(self._endpoint, data=payload, headers=headers)
-        except Exception as err:
-            raise LaundryConnectionError(f"Cannot reach {self._endpoint}: {err}") from err
-        status = getattr(response, "status", 200)
-        text = await response.text()
-        if status >= 400:
-            raise LaundryConnectionError(f"{operation} failed with HTTP {status}")
+        response = await self._transport.async_request(
+            "POST", self._endpoint, data=payload, headers=headers
+        )
+        if response.status >= 400:
+            raise LaundryConnectionError(f"{operation} failed with HTTP {response.status}")
+        text = response.text
         if not text.strip():
             raise LaundryConnectionError(f"{operation} returned an empty response")
         try:

@@ -58,6 +58,8 @@
         "data": {
           "venues": "Laundry rooms",
           "scan_interval": "Poll interval",
+          "requests_per_minute": "Request budget (per minute)",
+          "request_timeout": "Request timeout",
           "currency": "Currency",
           "notify_target": "Notification target",
           "notify_on_finish": "Notify when a cycle finishes",

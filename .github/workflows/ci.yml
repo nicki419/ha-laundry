@@ -27,7 +27,7 @@ jobs:
           # Deliberately not `pip install -e .`: an editable install registers a
           # path hook that Home Assistant's test harness trips over. The tests add
           # the repo root to sys.path themselves.
-          pip install pytest pytest-asyncio ruff pyyaml \
+          pip install pytest pytest-asyncio ruff pyyaml freezegun \
             "pytest-homeassistant-custom-component"
 
       - name: Ruff lint

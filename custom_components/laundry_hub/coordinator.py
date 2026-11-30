@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 from dataclasses import fields
 from datetime import datetime, timedelta
@@ -20,6 +21,7 @@ from .const import (
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    ENV_SCAN_INTERVAL,
     EVENT_BOOKING_CANCELLED,
     EVENT_BOOKING_CREATED,
     EVENT_CYCLE_FINISHED,
@@ -27,6 +29,8 @@ from .const import (
     EVENT_STATE_CHANGED,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
+    clamp,
+    env_int,
 )
 from .notifications import async_send_notification
 from .provider import (
@@ -37,12 +41,40 @@ from .provider import (
     LaundryError,
     LaundryNotFoundError,
     LaundryProvider,
+    LaundryRateLimitedError,
     MachineState,
     Reservation,
     Snapshot,
 )
+from .transport import jittered, poll_jitter
 
 _LOGGER = logging.getLogger(__name__)
+
+STARTUP_STAGGER_SLOTS = 12
+"""How many distinct start-up slots exist before the offsets wrap around."""
+
+STARTUP_STAGGER_FRACTION = 0.05
+"""Each slot delays the first scheduled poll by this fraction of the interval."""
+
+_STARTUP_SLOTS = itertools.count()
+
+
+def reset_startup_stagger() -> None:
+    """Restart start-up slot numbering (tests, and after a full integration reload)."""
+    global _STARTUP_SLOTS
+    _STARTUP_SLOTS = itertools.count()
+
+
+def scan_interval_seconds(options: Any) -> int:
+    """Return the configured poll interval, clamped to the supported range."""
+    raw = options.get(CONF_SCAN_INTERVAL)
+    if raw is None:
+        raw = env_int(ENV_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    try:
+        seconds = int(float(raw))
+    except (TypeError, ValueError):
+        seconds = DEFAULT_SCAN_INTERVAL
+    return int(clamp(seconds, MIN_SCAN_INTERVAL, MAX_SCAN_INTERVAL))
 
 
 def dataclass_flags(instance: Any) -> dict[str, bool]:
@@ -57,19 +89,58 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, provider: LaundryProvider) -> None:
         """Create the coordinator for a config entry."""
-        interval = int(entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
-        interval = max(MIN_SCAN_INTERVAL, min(MAX_SCAN_INTERVAL, interval))
+        options = entry.options
+        self._base_interval = timedelta(seconds=scan_interval_seconds(options))
+        self._jitter_fraction = poll_jitter(options)
+        # Entries loaded by the same Home Assistant instance get distinct
+        # start-up slots, so their first timer-driven poll after setup lands in a
+        # different slot instead of every account sharing one tick. The initial
+        # refresh at setup is still immediate (Home Assistant convention) and is
+        # smoothed by the shared request bucket, not by this offset.
+        slot = next(_STARTUP_SLOTS) % STARTUP_STAGGER_SLOTS
+        self._startup_stagger = min(
+            self._base_interval.total_seconds(),
+            slot * self._base_interval.total_seconds() * STARTUP_STAGGER_FRACTION,
+        )
         super().__init__(
             hass,
             _LOGGER,
             name=f"{DOMAIN}:{entry.title}",
-            update_interval=timedelta(seconds=interval),
+            update_interval=self._next_interval(consume_stagger=False),
             config_entry=entry,
         )
         self.provider = provider
         self.entry = entry
         self._previous_states: dict[str, MachineState] = {}
         self._announced_reservations: set[str] = set()
+
+    # -- scheduling ------------------------------------------------------
+    def _next_interval(self, *, consume_stagger: bool = True) -> timedelta:
+        """Return the next poll interval: base + start-up stagger, then ±jitter."""
+        seconds = self._base_interval.total_seconds()
+        if consume_stagger and self._startup_stagger:
+            seconds += self._startup_stagger
+            self._startup_stagger = 0.0
+        return timedelta(seconds=jittered(seconds, self._jitter_fraction))
+
+    @property
+    def base_interval(self) -> timedelta:
+        """Return the configured (unjittered) poll interval."""
+        return self._base_interval
+
+    def _rate_limited(self, err: LaundryRateLimitedError) -> UpdateFailed:
+        """Log a rate-limit answer at warn level and stretch the poll interval."""
+        base = self._base_interval.total_seconds()
+        requested = err.retry_after if err.retry_after is not None else base * 2
+        delay = min(max(requested, base), MAX_SCAN_INTERVAL)
+        self.update_interval = timedelta(seconds=jittered(delay, self._jitter_fraction))
+        _LOGGER.warning(
+            "%s: provider asked us to slow down (%s); next poll in %.0fs",
+            self.entry.title,
+            err,
+            self.update_interval.total_seconds(),
+        )
+        return UpdateFailed(f"{self.entry.title}: {err}")
 
     # -- polling ---------------------------------------------------------
     async def _async_update_data(self) -> Snapshot:
@@ -83,17 +154,24 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
                 snapshot = await self.provider.async_fetch_snapshot()
             except LaundryAuthError as retry_err:
                 raise ConfigEntryAuthFailed(str(retry_err)) from retry_err
+            except LaundryRateLimitedError as retry_err:
+                raise self._rate_limited(retry_err) from retry_err
             except LaundryError as retry_err:
                 raise UpdateFailed(f"{self.entry.title}: {retry_err}") from retry_err
             else:
                 _LOGGER.debug(
                     "Session for %s refreshed after auth error: %s", self.entry.title, err
                 )
+        except LaundryRateLimitedError as err:
+            raise self._rate_limited(err) from err
         except LaundryConnectionError as err:
             raise UpdateFailed(f"{self.entry.title}: {err}") from err
         except LaundryError as err:
             raise UpdateFailed(f"{self.entry.title}: {err}") from err
 
+        # A successful poll returns to the configured interval (with fresh
+        # jitter), undoing any rate-limit backoff.
+        self.update_interval = self._next_interval()
         self._process_transitions(snapshot)
         return snapshot
 

@@ -30,12 +30,20 @@ from .const import (
     CONF_NOTIFY_ON_FINISH,
     CONF_NOTIFY_TARGET,
     CONF_PROVIDER,
+    CONF_REQUEST_BUDGET,
+    CONF_REQUEST_TIMEOUT,
     CONF_SCAN_INTERVAL,
     CONF_VENUES,
     DEFAULT_CURRENCY,
+    DEFAULT_REQUEST_BUDGET,
+    DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MAX_REQUEST_BUDGET,
+    MAX_REQUEST_TIMEOUT,
     MAX_SCAN_INTERVAL,
+    MIN_REQUEST_BUDGET,
+    MIN_REQUEST_TIMEOUT,
     MIN_SCAN_INTERVAL,
 )
 from .provider import (
@@ -217,6 +225,8 @@ class LaundryHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 options={
                     CONF_VENUES: list(selected),
                     CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
+                    CONF_REQUEST_BUDGET: DEFAULT_REQUEST_BUDGET,
+                    CONF_REQUEST_TIMEOUT: DEFAULT_REQUEST_TIMEOUT,
                     CONF_CURRENCY: self._credentials.get("currency") or DEFAULT_CURRENCY,
                 },
             )
@@ -324,6 +334,30 @@ class LaundryHubOptionsFlow(OptionsFlow):
                         min=MIN_SCAN_INTERVAL,
                         max=MAX_SCAN_INTERVAL,
                         step=5,
+                        unit_of_measurement="s",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_REQUEST_BUDGET,
+                    default=current.get(CONF_REQUEST_BUDGET, DEFAULT_REQUEST_BUDGET),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=MIN_REQUEST_BUDGET,
+                        max=MAX_REQUEST_BUDGET,
+                        step=1,
+                        unit_of_measurement="req/min",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_REQUEST_TIMEOUT,
+                    default=current.get(CONF_REQUEST_TIMEOUT, DEFAULT_REQUEST_TIMEOUT),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=MIN_REQUEST_TIMEOUT,
+                        max=MAX_REQUEST_TIMEOUT,
+                        step=1,
                         unit_of_measurement="s",
                         mode=selector.NumberSelectorMode.BOX,
                     )
