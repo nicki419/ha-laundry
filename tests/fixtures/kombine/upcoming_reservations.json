@@ -1,0 +1,19 @@
+{
+  "Title": "Dine kommende reservationer",
+  "Description": ["Testvej 1"],
+  "Rows": [
+    {
+      "Book": {
+        "DayName": "onsdag",
+        "Day": 2,
+        "Month": "december",
+        "Text": "Slet",
+        "Infos": ["Vaskemaskine 6", "kl. 13:00 - 15:00"],
+        "CalendarId": 0,
+        "Session": "fixture-cancel-washer-6",
+        "Occupied": 7
+      }
+    }
+  ],
+  "Collapsed": false
+}

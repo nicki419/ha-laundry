@@ -319,6 +319,89 @@ async def test_snapshot_lists_own_bookings_without_exposing_action_tokens() -> N
     assert "cancel-token" not in repr(reservation)
 
 
+def _washer_6_session(*, second_venue=False):
+    upcoming = load_json("kombine/upcoming_reservations.json")
+    bookings = load_json("kombine/bookings5.json")
+    bookings["Sections"].insert(0, upcoming)
+    live = load_json("kombine/live5.json")
+    live["Sections"][0]["Rows"][0]["Units"].append(
+        {"SVG": "unit5/tok-wash-6", "Text": "Vaskemaskine 6", "Status": "Fri"}
+    )
+    if second_venue:
+        live["Sections"].append({"Name": "LiveL43", "Title": "Testvej 2", "Rows": []})
+    session = kombine_session(**{"User/Bookings5": bookings, "Location/Live5": live})
+    return session, upcoming
+
+
+@freeze_time("2026-11-30")
+async def test_upcoming_reservation_maps_machine_utc_times_and_keeps_quotas() -> None:
+    session, _ = _washer_6_session()
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+
+    (reservation,) = snapshot.reservations
+    assert reservation.machine_name == "Vaskemaskine 6"
+    assert reservation.machine_id == "tok-wash-6"
+    assert reservation.venue_id == "testvej_1"
+    assert reservation.start == datetime(2026, 12, 2, 12, tzinfo=UTC)
+    assert reservation.end == datetime(2026, 12, 2, 14, tzinfo=UTC)
+    assert reservation.id == "testvej_1:tok-wash-6:2026-12-02T12:00:00+00:00"
+    assert reservation.can_cancel
+    assert reservation.extra["session"] == "fixture-cancel-washer-6"
+    assert "fixture-cancel-washer-6" not in repr(reservation)
+    assert [(rule.label, rule.remaining) for rule in snapshot.reservation_rules] == [
+        ("Vaskemaskine 2 - 6", 2),
+        ("Vaskemaskine 7", 0),
+    ]
+
+
+@freeze_time("2026-11-30")
+async def test_cancel_uses_fresh_token_for_snapshot_id_without_venue_hint() -> None:
+    session, upcoming = _washer_6_session(second_venue=True)
+    upcoming.pop("Description")
+    session.responses["User/Bookings4"] = load_json("kombine/bookings4_cancelled.json")
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    (reservation,) = (await provider.async_fetch_snapshot()).reservations
+
+    upcoming["Rows"][0]["Book"]["Session"] = ["fixture-fresh-washer-6"]
+    await provider.async_cancel(reservation.id)
+    assert _operations(session)[-1] == "Bookings4"
+    assert parse_qs(urlsplit(session.calls[-1]["url"]).query)["session"] == [
+        "fixture-fresh-washer-6"
+    ]
+    assert provider.session_id == "user-session-1"
+
+
+@freeze_time("2026-11-30")
+async def test_upcoming_reservation_without_cancel_action_is_read_only() -> None:
+    session, upcoming = _washer_6_session()
+    book = upcoming["Rows"][0]["Book"]
+    book.update(Text="Reservation", CalendarId=None)
+    book.pop("Session")
+    book.pop("Occupied")
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    (reservation,) = (await provider.async_fetch_snapshot()).reservations
+
+    assert not reservation.can_cancel
+    assert "session" not in reservation.extra
+    with pytest.raises(LaundryNotFoundError):
+        await provider.async_cancel(reservation.id)
+    assert "Bookings4" not in _operations(session)
+
+
+@freeze_time("2026-11-30")
+async def test_cancel_unknown_reservation_id_does_not_call_vendor_action() -> None:
+    session, _ = _washer_6_session()
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    with pytest.raises(LaundryNotFoundError):
+        await provider.async_cancel("unknown-id")
+    assert "Bookings4" not in _operations(session)
+
+
 async def test_summary_row_without_a_calendar_is_not_a_quota() -> None:
     """Bookings5 adds a "Ny reservation" row that carries no CalendarId."""
     provider = _provider()

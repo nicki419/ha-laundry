@@ -106,7 +106,8 @@ class Reservation:
     machine_name: str | None = None
     can_cancel: bool = True
     active: bool = False
-    extra: Mapping[str, Any] = field(default_factory=dict)
+    # Provider-private metadata can contain action credentials.
+    extra: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
     def is_past(self, now: datetime | None = None) -> bool:
         """Return True when the slot has already ended."""

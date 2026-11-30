@@ -432,9 +432,7 @@ class KombineFlexProvider(LaundryProvider):
             self._parse_calendar_slots(calendar),
         )
         machines = _mark_from_slots(machines)
-        reservations = [
-            reservation for reservation, _ in self._own_bookings(bookings, venues, machines, now)
-        ]
+        reservations = tuple(self._own_bookings(bookings, venues, machines, now))
         bookable_venues = {rule.venue_id for rule in rules if rule.enabled and rule.machine_ids}
         bookable_machines = {
             (rule.venue_id, machine_id)
@@ -464,7 +462,7 @@ class KombineFlexProvider(LaundryProvider):
             account=account,
             venues=tuple(venues),
             machines=tuple(machines),
-            reservations=tuple(reservations),
+            reservations=reservations,
             reservation_rules=tuple(rules),
             server_time=None,
         )
@@ -577,17 +575,16 @@ class KombineFlexProvider(LaundryProvider):
             raise LaundryAuthError("Not logged in")
         venues, machines = self._parse_live_board(await self._get("Location/Live5"))
         bookings = await self._get("User/Bookings5")
-        actions = [
-            token
-            for reservation, token in self._own_bookings(
-                bookings, venues, machines, datetime.now(UTC)
-            )
+        matches = [
+            reservation
+            for reservation in self._own_bookings(bookings, venues, machines, datetime.now(UTC))
             if reservation.id == reservation_id
             and (venue_id is None or reservation.venue_id == venue_id)
         ]
-        if len(actions) != 1 or actions[0] is None:
+        token = matches[0].extra.get("session") if len(matches) == 1 else None
+        if token is None:
             raise LaundryNotFoundError("No matching cancellable e-vaskeri reservation")
-        await self._get("User/Bookings4", session=actions[0], action_result=RETURN_CANCELLED)
+        await self._get("User/Bookings4", session=token, action_result=RETURN_CANCELLED)
 
     def _own_bookings(
         self,
@@ -595,20 +592,28 @@ class KombineFlexProvider(LaundryProvider):
         venues: Sequence[Venue],
         machines: Sequence[Machine],
         now: datetime,
-    ) -> Iterator[tuple[Reservation, str | None]]:
-        """Decode individual Bookings5 rows without publishing their sessions."""
+    ) -> Iterator[Reservation]:
+        """Decode account reservations, independently of the BookNew quota rows."""
         local_today = now.astimezone(self._tz).date()
         for section, book in _ui_rows(payload, "Book"):
-            if book.get("Occupied") != 7:
+            upcoming = section.get("Title") == "Dine kommende reservationer"
+            if not upcoming and book.get("Occupied") != 7:
                 continue
             info = list(coerce_iterable(book.get("Infos")))
-            if len(info) < 2:
+            if len(info) < 2 or not isinstance(info[0], str):
                 continue
             venue_labels = (section.get("Title"), *coerce_iterable(section.get("Description")))
             venue_ids = {venue.id for venue in venues if venue.name in venue_labels}
-            if not venue_ids and len(venues) == 1:
-                venue_ids = {venues[0].id}
-            found = [m for m in machines if m.venue_id in venue_ids and m.name == info[0]]
+            if not upcoming and not venue_ids and len(venues) != 1:
+                continue
+            # An account-level section may not name a venue; use a unique
+            # machine-name match across the live board if there is no hint.
+            found = [
+                machine
+                for machine in machines
+                if machine.name == info[0].strip()
+                and (not venue_ids or machine.venue_id in venue_ids)
+            ]
             if len(found) != 1:
                 continue
             day = _upcoming_date(book, local_today)
@@ -624,7 +629,14 @@ class KombineFlexProvider(LaundryProvider):
             if end < start:
                 end += timedelta(days=1)
             token = _action_session(book.get("Session"))
-            yield _make_reservation(found[0], start, end, now, can_cancel=token is not None), token
+            yield _make_reservation(
+                found[0],
+                start,
+                end,
+                now,
+                can_cancel=book.get("Text") == "Slet" or token is not None,
+                session=token,
+            )
 
     def _calendar_turns(
         self, calendar: Mapping[str, Any], day: Mapping[str, Any], date_value: Any
@@ -1260,7 +1272,13 @@ def _upcoming_date(book: Mapping[str, Any], today: date) -> date | None:
 
 
 def _make_reservation(
-    machine: Machine, start: datetime, end: datetime, now: datetime, *, can_cancel: bool = True
+    machine: Machine,
+    start: datetime,
+    end: datetime,
+    now: datetime,
+    *,
+    can_cancel: bool = True,
+    session: str | None = None,
 ) -> Reservation:
     """Use the same public ID for a newly booked turn and a later account read."""
     start, end = start.astimezone(UTC), end.astimezone(UTC)
@@ -1273,6 +1291,7 @@ def _make_reservation(
         end=end,
         can_cancel=can_cancel,
         active=start <= now < end,
+        extra={"session": session} if session is not None else {},
     )
 
 
