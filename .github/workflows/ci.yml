@@ -59,4 +59,6 @@ jobs:
         run: node --check custom_components/laundry_hub/www/laundry-hub-card.js
 
       - name: Test the Lovelace card
-        run: node --test tests/card
+        # An explicit file glob: `node --test <dir>` is not resolved on the
+        # runner (Cannot find module), while a file list always is.
+        run: node --test tests/card/*.test.mjs
