@@ -42,6 +42,33 @@ async def test_statement_price_and_notification_form_a_completed_run():
     assert snapshot.history_periods[0].total == Decimal("12.00")
 
 
+@pytest.mark.parametrize("currency", ["DKK", None])
+@freeze_time("2026-11-30 12:00:00")
+async def test_statement_excludes_adjustments_from_runs_and_period_totals(currency):
+    statement = load_json("kombine/statement5.json")
+    receipt, payment, _ = statement["Receipts"]
+    machine = receipt["Lines"][0]
+    receipt["Lines"].extend(
+        [
+            payment["Payments"][0],
+            {**machine, "Time": "10:45", "Amount": -500},
+            {**machine, "Time": "11:45", "Amount": 200, "Returned": True},
+            {**machine, "Time": "12:45", "Unit": "Vask saldo", "Amount": 500},
+        ]
+    )
+    receipt["LinesTotal"] = 1200 - 500 + 200 + 500
+    receipt["Currency"] = statement["Currency"] = currency
+    snapshot = await _snapshot(statement)
+    runs = [run for run in snapshot.history if run.started is not None and run.started.month == 11]
+    assert [(run.machine, run.price) for run in runs] == [
+        ("Vaskemaskine 1", Decimal("12.00") if currency else None)
+    ]
+    if currency:
+        assert snapshot.history_periods[0].total == Decimal("12.00")
+    else:
+        assert all(period.label != "2026-11-29" for period in snapshot.history_periods)
+
+
 @freeze_time("2026-11-30 12:00:00")
 async def test_statement_alone_does_not_invent_a_finish_time():
     snapshot = await _snapshot(load_json("kombine/statement5.json"))

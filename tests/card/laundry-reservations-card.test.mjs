@@ -269,7 +269,8 @@ const copenhagen = { config: { time_zone: "Europe/Copenhagen" }, locale: { langu
 test("a read-only venue shows only upcoming bookings, never action controls or machine sections", () => {
   const venue = "afd51_bystaevnevej_25_27";
   const id = `sensor.${venue}_next_booking`;
-  const attributes = { provider: "payperwash", entry_id: "odense", venue_id: venue, bookings: [] };
+  const attributes = { provider: "payperwash", entry_id: "odense", venue_id: venue,
+    venue: "AFD51 Bystævnevej 25-27", account: "123456789", bookings: [] };
   const states = { ...baseStates(), [id]: { state: "unknown", attributes } };
   const config = { venue, read_only: true };
   const render = () => renderCard(states, config, undefined, copenhagen, "2026-11-30T12:00:00Z")
@@ -280,6 +281,8 @@ test("a read-only venue shows only upcoming bookings, never action controls or m
   attributes.bookings.push({ id: "ppw", machine: "VASK", start: "2026-12-01T07:00:00Z",
     end: "2026-12-01T11:00:00Z", can_cancel: false });
   const html = render();
+  assert.match(html, /class="(?:account|venue)">AFD51 Bystævnevej 25-27<\/span>/);
+  assert.doesNotMatch(html, /123456789/);
   assert.match(html, /VASK[\s\S]*08:00–12:00/);
   assert.doesNotMatch(html, /Vaskemaskine 3|class="quota|data-machine|data-cancel|<button\b|<select\b/);
 });

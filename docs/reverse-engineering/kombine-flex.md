@@ -175,8 +175,9 @@ A GET with the account session returns `Return: 100`, top-level `Currency`,
 - A line is `{UnitId, Time, Unit, Text, Amount, Tag, Returned}`. `Unit` is the
   machine name, `Time` is a local wall-clock charge time, `Text` is the
   programme (some dryer programmes include selected minutes), and `Amount`
-  is in minor units (`1200` = `12.00 DKK`). Some lines are negative adjustments;
-  keep the vendor's net daily total but don't count those as runs.
+  is in minor units (`1200` = `12.00 DKK`). Returned, negative, and non-machine
+  lines are not runs. Compute the daily run total from accepted charges, not the
+  vendor's net `LinesTotal`. Omit the run total if a run has no known price.
 - There is no finish timestamp or shared run ID in a statement line. Use the
   completion notification from `User/Messages1` only when a preceding charge can
   be matched by venue, machine and time. Otherwise display the charge time and

@@ -195,7 +195,7 @@ class HistoryItem:
 
 @dataclass(frozen=True, slots=True)
 class HistoryPeriod:
-    """Provider-reported charge total for a statement period (not a balance)."""
+    """Total of classified run charges for a statement period (not a balance)."""
 
     venue_id: str | None
     label: str

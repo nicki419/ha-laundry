@@ -21,7 +21,7 @@ const STYLE = `
 `;
 
 function monthRuns(history, dates, month) {
-  // history_periods are statement totals (sometimes including adjustments), not runs.
+  // Use individual runs, not statement period totals, for the current-month count.
   return history.flatMap((run) => {
     const at = Date.parse(run?.started || run?.finished);
     return typeof run?.machine === "string" && Number.isFinite(at) && dates.dayKey(at).startsWith(month)

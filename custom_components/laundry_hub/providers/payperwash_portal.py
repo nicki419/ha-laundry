@@ -20,10 +20,10 @@ from ..provider.base import (
     LaundryConnectionError,
     LaundryError,
     LaundryNotFoundError,
-    MachineKind,
     Reservation,
     slugify,
 )
+from ._statement import run_charge_kind
 
 LOGIN = "Default.aspx"
 SELECTOR = "TerminalSelector.aspx"
@@ -260,18 +260,14 @@ def _amount(text: str) -> Decimal:
     return Decimal(text.replace(".", "").replace(" ", "").replace(",", ".").replace("−", "-"))
 
 
-def _history_kind(label: str) -> MachineKind:
-    folded = label.casefold()
-    if folded.startswith("vask"):
-        return MachineKind.WASHER
-    if folded.startswith(("tør", "tor")):
-        return MachineKind.DRYER
-    return MachineKind.UNKNOWN
+@dataclass(frozen=True, slots=True, repr=False)
+class BalancePage:
+    account: Account
+    runs: tuple[HistoryItem, ...]
+    transaction_rows: tuple[tuple[str, ...], ...]  # Including adjustments, for pager identity.
 
 
-def parse_balance(
-    html: str | _Element, venue_id: str, zone: tzinfo
-) -> tuple[Account, tuple[HistoryItem, ...]]:
+def parse_balance(html: str | _Element, venue_id: str, zone: tzinfo) -> BalancePage:
     root = _root(html)
     balance = _text(root, "lbCurrentBalance", BALANCE).removeprefix("Aktuel saldo:").strip()
     heading = _text(root, "lbLastTransactions", BALANCE)
@@ -288,21 +284,25 @@ def parse_balance(
         account = Account(balance=_amount(balance), currency="DKK")
         history = []
         for date_text, clock, label, amount in rows[1:]:
-            if not label or not re.fullmatch(r"\d{4}-\d\d-\d\d", date_text):
+            if not re.fullmatch(r"\d{4}-\d\d-\d\d", date_text):
                 raise ValueError
+            started = _timed(date.fromisoformat(date_text), clock, zone)
+            price = _amount(amount)
+            if (kind := run_charge_kind(label, price)) is None:
+                continue
             history.append(
                 HistoryItem(
                     machine=label,
                     venue_id=venue_id,
-                    kind=_history_kind(label),
-                    started=_timed(date.fromisoformat(date_text), clock, zone),
-                    price=_amount(amount),
+                    kind=kind,
+                    started=started,
+                    price=price,
                     currency="DKK",
                 )
             )
     except ValueError:
         raise _shape(BALANCE, "invalid balance or transaction row") from None
-    return account, tuple(history)
+    return BalancePage(account, tuple(history), tuple(tuple(row) for row in rows[1:]))
 
 
 def parse_calendar(

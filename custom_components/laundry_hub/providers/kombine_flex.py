@@ -57,6 +57,7 @@ from ..provider.base import (
     parse_decimal,
     slugify,
 )
+from ._statement import run_charge_kind
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -955,15 +956,21 @@ class KombineFlexProvider(LaundryProvider):
                 if isinstance(raw_currency, str) and re.fullmatch(r"[A-Z]{3}", raw_currency)
                 else None
             )
-            total = _statement_amount(receipt.get("LinesTotal"))
-            if total is not None and currency:
-                periods.append(HistoryPeriod(venue_id, day.isoformat(), total, currency))
+            receipt_runs: list[HistoryItem] = []
             for line in lines:
-                if not isinstance(line, Mapping) or line.get("Returned") is True:
+                if not isinstance(line, Mapping):
                     continue
                 name = str(line.get("Unit") or "").strip()
+                machine = machine_by_room.get((venue_id, name)) if venue_id else None
+                amount = _statement_amount(line.get("Amount"))
+                kind = run_charge_kind(
+                    name,
+                    amount,
+                    returned=line.get("Returned") is True,
+                    machine_kind=machine.kind if machine else None,
+                )
                 clock = re.fullmatch(r"(\d{1,2}):(\d{2})", str(line.get("Time") or ""))
-                if not name or clock is None:
+                if kind is None or clock is None:
                     continue
                 try:
                     started = datetime(
@@ -971,24 +978,27 @@ class KombineFlexProvider(LaundryProvider):
                     )
                 except ValueError:
                     continue
-                price = _statement_amount(line.get("Amount")) if currency else None
-                if price is not None and price < 0:
-                    continue  # Refunds/adjustments are not runs.
                 programme = str(line.get("Text") or "").strip() or None
                 duration = re.search(r"\b(\d+)\s*minutter?\b", programme or "")
-                machine = machine_by_room.get((venue_id, name)) if venue_id else None
-                runs.append(
+                receipt_runs.append(
                     HistoryItem(
                         machine=name,
                         venue_id=venue_id,
-                        kind=self._map_kind(name),
+                        kind=kind,
                         machine_id=machine.id if machine else None,
                         started=started,
                         programme=programme,
                         duration_min=int(duration[1]) if duration else None,
-                        price=price,
+                        price=amount if currency else None,
                         currency=currency,
                     )
+                )
+            runs.extend(receipt_runs)
+            # LinesTotal is a net statement figure and can include adjustments.
+            prices = [run.price for run in receipt_runs if run.price is not None]
+            if currency and prices and len(prices) == len(receipt_runs):
+                periods.append(
+                    HistoryPeriod(venue_id, day.isoformat(), sum(prices, Decimal(0)), currency)
                 )
         runs = self._merge_history_finishes(runs, events, machines)
         return (

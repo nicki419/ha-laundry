@@ -199,7 +199,8 @@ def test_bookings_fixture_keeps_local_day_group_and_times():
 def test_balance_fixture_has_decimal_statement_and_dryer_and_washer_labels():
     from custom_components.laundry_hub.providers.payperwash_portal import parse_balance
 
-    account, history = parse_balance(fixture("balance"), VENUE, LOCAL)
+    page = parse_balance(fixture("balance"), VENUE, LOCAL)
+    account, history = page.account, page.runs
     assert account.balance == Decimal("60.71")
     assert account.currency == "DKK"
     assert [(row.machine, row.price, row.kind) for row in history[:3]] == [
@@ -209,6 +210,29 @@ def test_balance_fixture_has_decimal_statement_and_dryer_and_washer_labels():
     ]
     assert history[0].started == datetime(2026, 11, 18, 13, 55, 53, tzinfo=LOCAL)
     assert history[0].finished is None
+
+
+def balance_with_adjustments():
+    adjustments = "".join(
+        f"<tr><td>2026-11-18</td><td>17:30:00</td><td>{label}</td><td>{amount}</td></tr>"
+        for label, amount in (
+            ("Laddat saldo från administratör", "-100,00"),
+            ("VASK1", "-12,31"),
+            ("Vask saldo fra administrator", "50,00"),
+        )
+    )
+    marker = "</tr>\n\n                            </table>"
+    return fixture("balance").replace(marker, f"</tr>{adjustments}</table>", 1)
+
+
+def test_balance_fixture_omits_adjustments_from_runs():
+    from custom_components.laundry_hub.providers.payperwash_portal import parse_balance
+
+    page = parse_balance(balance_with_adjustments(), VENUE, LOCAL)
+    assert page.account.balance == Decimal("60.71")
+    assert len(page.transaction_rows) == 8
+    assert len(page.runs) == 5
+    assert sum(row.price for row in page.runs if row.price is not None) == Decimal("61.74")
 
 
 def test_calendar_fixture_retains_the_exact_week_pattern():
@@ -275,11 +299,34 @@ async def test_portal_snapshot_reads_navigation_in_order_and_bounds_statement(mo
     ]
 
 
+async def test_statement_pages_with_only_adjustments_do_not_block_older_runs(monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    balance = fixture("balance")
+    adjustments = balance.replace("VASK1", "Refund").replace(
+        "VASK2", "Laddat saldo från administratör"
+    )
+    adjustments = adjustments.replace("TØR4", "Adjustment")
+    second_page = adjustments.replace("2026-11-18", "2026-11-17")
+    last_page = balance.replace('id="hlNext"', 'id="hlNext" aria-disabled="true"')
+    session = FakeSession(balances=[adjustments, second_page, last_page])
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+    assert len(snapshot.history) == 5
+    assert not snapshot.history_truncated
+
+
 async def test_registered_config_flow_and_read_only_entities(hass, monkeypatch):
     from custom_components.laundry_hub.providers import payperwash
 
     monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
-    balance = fixture("balance").replace('id="hlNext"', 'id="hlNext" aria-disabled="true"')
+    balance = balance_with_adjustments().replace('id="hlNext"', 'id="hlNext" aria-disabled="true"')
+    account_id = (
+        "123456789"  # Simulate the legacy numeric account title without using real credentials.
+    )
+    credentials = {**CONFIG, "username": account_id, "terminal": "12"}
     monkeypatch.setattr(
         "custom_components.laundry_hub.async_create_clientsession",
         lambda _hass: FakeSession(balances=[balance]),
@@ -296,19 +343,28 @@ async def test_registered_config_flow_and_read_only_entities(hass, monkeypatch):
 
     flow_session = FakeSession(balances=[balance])
     monkeypatch.setattr(payperwash, "ClientSession", lambda: flow_session)
-    venues = await hass.config_entries.flow.async_configure(flow["flow_id"], CONFIG)
+    venues = await hass.config_entries.flow.async_configure(flow["flow_id"], credentials)
     assert venues["step_id"] == "venues"
     assert flow_session.closed
+    assert venues["data_schema"]({})["name"] == CONFIG["terminal"]
 
     entry = MockConfigEntry(
-        domain=DOMAIN, title="Laundry", data={CONF_PROVIDER: "payperwash", CONF_CREDENTIALS: CONFIG}
+        domain=DOMAIN,
+        title=account_id,
+        data={CONF_PROVIDER: "payperwash", CONF_CREDENTIALS: credentials, "name": account_id},
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is config_entries.ConfigEntryState.LOADED
+    assert entry.title == CONFIG["terminal"]
+    assert entry.data["name"] == CONFIG["terminal"]
     registry = er.async_get(hass)
     entities = er.async_entries_for_config_entry(registry, entry.entry_id)
+    for entity in entities:
+        state = hass.states.get(entity.entity_id)
+        assert account_id not in entity.entity_id
+        assert account_id not in repr(dict(state.attributes))
     assert {e.unique_id.removeprefix(f"{entry.entry_id}_{VENUE}_") for e in entities} == {
         "balance",
         "next_booking",
@@ -319,8 +375,10 @@ async def test_registered_config_flow_and_read_only_entities(hass, monkeypatch):
         "sensor", DOMAIN, f"{entry.entry_id}_{VENUE}_next_booking"
     )
     attrs = hass.states.get(next_id).attributes
+    assert attrs["venue"] == CONFIG["terminal"]
     assert attrs["bookings"][0]["machine"] == "VASK"
     assert attrs["bookings"][0]["can_cancel"] is False
+    assert len(attrs["history"]) == 5
     assert attrs["history"][0]["price"] == 12.5
     assert attrs["groups"][0]["name"] == "VASK"
     assert attrs["groups"][0]["slots"][4] == {

@@ -187,8 +187,7 @@ class LaundryReservationsCard extends HTMLElement {
       if (!venues.has(id)) {
         venues.set(id, {
           id,
-          name: attrs.venue || id,
-          account: attrs.account,
+          name: attrs.venue,
           entryId: attrs.entry_id,
           machines: new Map(),
           quotas: new Map(),
@@ -197,6 +196,7 @@ class LaundryReservationsCard extends HTMLElement {
         });
       }
       const venue = venues.get(id);
+      if (!venue.name && attrs.venue) venue.name = attrs.venue;
       if (attrs.machine_id && entityId.endsWith("_status")) {
         // A machine sensor: the status entity carries the state and the extras.
         venue.machines.set(attrs.machine_id, {
@@ -283,7 +283,7 @@ class LaundryReservationsCard extends HTMLElement {
       <ha-card>
         <div class="header">
           <span class="title">${this._escape(title)}</span>
-          <span class="account">${this._escape(venue.account || venue.name)}</span>
+          <span class="account">${this._escape(venue.name || venue.id)}</span>
         </div>
         ${!readOnly && venue.free !== undefined && venue.total !== undefined
           ? `<div class="chips">${this._chip("mdi:washing-machine", `${venue.free} free / ${venue.total}`)}</div>`

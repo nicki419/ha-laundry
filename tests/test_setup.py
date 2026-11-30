@@ -304,7 +304,7 @@ async def test_next_booking_sensor_publishes_bounded_personal_history(hass: Home
         "programme": "Program 1, Wool, 30°C",
     }
     assert attrs["history_periods"] == [
-        {"period_label": "2026-11-29", "period_total": 12.0, "currency": "DKK"},
+        {"period_label": "2026-11-29", "period_total": 372.0, "currency": "DKK"},
     ]
 
 

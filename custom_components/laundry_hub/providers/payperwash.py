@@ -105,19 +105,20 @@ class PayPerWashProvider(LaundryProvider):
             raise LaundryAuthError("PayPerWash login and terminal selection required")
         now = _utcnow()
         reservations = parse_bookings(await portal.open(BOOKINGS), venue.id, zone, now)
-        account, page_rows = parse_balance(await portal.open(BALANCE), venue.id, zone)
-        history = list(page_rows)
-        seen_pages = {page_rows}
+        page = parse_balance(await portal.open(BALANCE), venue.id, zone)
+        account = page.account
+        history = list(page.runs)
+        seen_pages = {page.transaction_rows}
         for _ in range(_MAX_STATEMENT_PAGES - 1):
             if len(history) >= _HISTORY_LIMIT or not portal.has_next_transactions():
                 break
-            _, page_rows = parse_balance(await portal.next_transactions(), venue.id, zone)
-            if page_rows in seen_pages:
+            page = parse_balance(await portal.next_transactions(), venue.id, zone)
+            if page.transaction_rows in seen_pages:
                 raise LaundryError(
                     f"PayPerWash {BALANCE}: transaction pager returned a previous page"
                 )
-            seen_pages.add(page_rows)
-            history.extend(page_rows)
+            seen_pages.add(page.transaction_rows)
+            history.extend(page.runs)
         has_more = portal.has_next_transactions()
         group = parse_calendar(await portal.open(CALENDAR), venue.id, zone, now)
         return Snapshot(

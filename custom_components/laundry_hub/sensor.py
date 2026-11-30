@@ -260,6 +260,7 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
             **self.extra_state_attributes_common,
             **history,
             "venue_id": self.venue.id,
+            "venue": self.venue.name,
             "balance": str(account.balance) if account.balance is not None else None,
             "balance_display": account.balance_display(),
             "bookings": [

@@ -15,6 +15,7 @@ from .calendar_feed import async_remove_calendar, async_setup_calendar, async_un
 from .const import (
     CONF_CALENDAR_TOKEN,
     CONF_CREDENTIALS,
+    CONF_NAME,
     CONF_PROVIDER,
     CONF_VENUES,
     DOMAIN,
@@ -91,6 +92,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -
         venues = tuple(entry.options[CONF_VENUES])
     else:
         venues = tuple(venue.id for venue in coordinator.data.venues)
+    # Older flows used the login as the default visible title. Keep custom titles.
+    if (
+        (username := credentials.get("username"))
+        and entry.title == username
+        and (
+            venue := next((venue for venue in coordinator.data.venues if venue.id in venues), None)
+        )
+    ):
+        data = dict(entry.data)
+        if data.get(CONF_NAME) == username:
+            data[CONF_NAME] = venue.name
+        hass.config_entries.async_update_entry(entry, title=venue.name, data=data)
     entry.runtime_data = LaundryHubRuntime(
         provider=provider, coordinator=coordinator, venues=venues
     )

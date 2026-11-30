@@ -211,8 +211,11 @@ class LaundryHubConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="no_venues")
         if user_input is not None:
             selected = user_input.get(CONF_VENUES) or [venue.id for venue in venues]
-            title = self._snapshot.account.name or self._credentials.get("username") or ""
-            name = user_input.get(CONF_NAME) or title or venues[0].name
+            name = user_input.get(CONF_NAME)
+            if not name or name == self._credentials.get("username"):
+                name = next(
+                    (venue.name for venue in venues if venue.id in selected), venues[0].name
+                )
             return self.async_create_entry(
                 title=str(name),
                 data={
@@ -229,7 +232,7 @@ class LaundryHubConfigFlow(ConfigFlow, domain=DOMAIN):
 
         schema = vol.Schema(
             {
-                vol.Optional(CONF_NAME, default=self._credentials.get("username") or ""): str,
+                vol.Optional(CONF_NAME, default=venues[0].name if len(venues) == 1 else ""): str,
                 vol.Optional(
                     CONF_VENUES, default=[venue.id for venue in venues]
                 ): selector.SelectSelector(
