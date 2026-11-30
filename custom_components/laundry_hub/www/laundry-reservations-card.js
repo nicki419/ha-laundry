@@ -92,6 +92,7 @@ const CARD_CSS = `
     color: var(--primary-text-color); }
   .slot.free { border-color: color-mix(in srgb, var(--success-color, #43a047) 45%, transparent); }
   .slot.taken { opacity: 0.45; cursor: not-allowed; text-decoration: line-through; }
+  .slot.mine { border-color: var(--primary-color, #3b82f6); cursor: not-allowed; }
   .slot .slot-state { display: block; font-size: 0.68rem; color: var(--secondary-text-color); }
   .reservation-note { font-size: 0.72rem; color: var(--secondary-text-color); margin: -2px 0 8px 2px; }
   .message { margin-top: 8px; font-size: 0.8rem; color: var(--error-color, #db4437); }
@@ -410,10 +411,11 @@ class LaundryReservationsCard extends HTMLElement {
         .map((slot) => {
           const disabled = slot.taken || blocked || this._busy;
           const label = this._escape(formatWhen(slot.start, undefined));
-          return `<button class="slot${slot.taken ? " taken" : " free"}" data-book="${this._escape(machine.id)}"
+          const slotClass = slot.mine ? " mine" : slot.taken ? " taken" : " free";
+          return `<button class="slot${slotClass}" data-book="${this._escape(machine.id)}"
             data-start="${this._escape(slot.start)}" data-venue="${this._escape(venue.id)}"
             data-entry="${this._escape(venue.entryId || "")}" ${disabled ? "disabled" : ""}>
-            ${label}<span class="slot-state">${slot.taken ? "Booked" : "Free"}</span>
+            ${label}<span class="slot-state">${slot.mine ? "Yours" : slot.taken ? "Booked" : "Free"}</span>
           </button>`;
         })
         .join("")}

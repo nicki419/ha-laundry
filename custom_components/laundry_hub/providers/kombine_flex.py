@@ -421,6 +421,7 @@ class KombineFlexProvider(LaundryProvider):
             self._parse_messages(messages),
             self._parse_calendar_slots(calendar),
         )
+        machines = _mark_from_slots(machines)
         machines = _mark_my_runs(machines, ())
 
         if not venues:
@@ -611,12 +612,16 @@ class KombineFlexProvider(LaundryProvider):
                     for position, unit_name in enumerate(units):
                         if position >= len(occupied):
                             continue
-                        taken = bool(occupied[position])
+                        # Occupied codes, from the booking calendar's own text
+                        # switch: 7 = this account's turn, 8 = someone else's,
+                        # 9 = offline. Anything else non-zero is "taken".
+                        code = _int_or_none(occupied[position]) or 0
                         slots.setdefault(unit_name, []).append(
                             {
                                 "start": slot_start.isoformat(),
                                 "end": (slot_start + timedelta(minutes=turn_length)).isoformat(),
-                                "taken": taken,
+                                "taken": code != 0,
+                                "mine": code == 7,
                             }
                         )
         for entries in slots.values():
@@ -919,6 +924,31 @@ def _with_history(
             extra["slots"] = upcoming
         enriched.append(replace(machine, extra=extra) if extra != machine.extra else machine)
     return enriched
+
+
+def _mark_from_slots(machines: Sequence[Machine]) -> list[Machine]:
+    """Mark machines running on a slot the calendar says is this account's turn.
+
+    ``Location/Calendar4`` marks a slot with 7 when it belongs to the logged-in
+    account, so a machine that is running while one of my slots is current is my
+    run — no reservation list required.
+    """
+    now = datetime.now(UTC)
+    mine: set[str] = set()
+    for machine in machines:
+        for slot in machine.extra.get("slots") or []:
+            if not slot.get("mine"):
+                continue
+            start = datetime.fromisoformat(slot["start"])
+            end = datetime.fromisoformat(slot["end"])
+            if start <= now < end:
+                mine.add(machine.id)
+    if not mine:
+        return list(machines)
+    return [
+        replace(machine, booked_by_me=True) if machine.id in mine else machine
+        for machine in machines
+    ]
 
 
 def _mark_my_runs(
