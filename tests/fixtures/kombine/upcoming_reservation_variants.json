@@ -1,0 +1,6 @@
+{
+  "tomorrow": {"Book": {"DayName": "i morgen", "Day": 1, "Month": "december", "Text": "Slet", "Infos": ["Vaskemaskine 3", "kl. 17:00 - 19:00"], "CalendarId": 0, "Session": "fixture-cancel-washer-3", "Occupied": 7}},
+  "weekday": {"Book": {"DayName": "onsdag den", "Day": 2, "Month": "december", "Text": "Slet", "Infos": [" Vaskemaskine 3 ", "kl. 17:00 - 19:00"], "CalendarId": 0, "Session": "fixture-cancel-washer-3", "Occupied": 7}},
+  "no-label": {"Book": {"DayName": null, "Day": 1, "Month": "december", "Text": "Slet", "Infos": ["Vaskemaskine 3", "kl. 17:00 - 19:00"], "CalendarId": 0, "Session": "fixture-cancel-washer-3", "Occupied": 7}},
+  "unknown-machine": {"Book": {"DayName": "tirsdag", "Day": 1, "Month": "december", "Text": "Slet", "Infos": ["Vaskemaskine ukendt", "kl. 17:00 - 19:00"], "CalendarId": 0, "Session": "fixture-cancel-unknown", "Occupied": 7}}
+}

@@ -438,7 +438,7 @@ class KombineFlexProvider(LaundryProvider):
         rules = self._parse_booking_rules(bookings, venues, machines, calendar=calendar)
         machines = _with_history(machines, events, self._parse_calendar_slots(calendar))
         machines = _mark_from_slots(machines)
-        reservations = tuple(self._own_bookings(bookings, venues, machines, now))
+        reservations = tuple(self._own_bookings(bookings, venues, machines, rules, now))
         bookable_venues = {rule.venue_id for rule in rules if rule.enabled and rule.machine_ids}
         bookable_machines = {
             (rule.venue_id, machine_id)
@@ -657,7 +657,9 @@ class KombineFlexProvider(LaundryProvider):
                         )
                     else:
                         continue
-                    return _make_reservation(machine, turn_start, turn_end, now)
+                    return _make_reservation(
+                        machine.venue_id, machine.id, machine.name, turn_start, turn_end, now
+                    )
         raise LaundryBookingError("No matching turn is available for this machine")
 
     async def async_cancel(self, reservation_id: str, *, venue_id: str | None = None) -> None:
@@ -665,14 +667,16 @@ class KombineFlexProvider(LaundryProvider):
         if not self._session_id:
             raise LaundryAuthError("Not logged in")
         venues, machines = self._parse_live_board(await self._get("Location/Live5"))
+        calendar = await self._get("Location/Calendar4")
         bookings = await self._get("User/Bookings5")
+        rules = self._parse_booking_rules(bookings, venues, machines, calendar=calendar)
         matches = [
             reservation
-            for reservation in self._own_bookings(bookings, venues, machines, datetime.now(UTC))
+            for reservation in self._own_bookings(bookings, venues, machines, rules, datetime.now(UTC))
             if reservation.id == reservation_id
             and (venue_id is None or reservation.venue_id == venue_id)
         ]
-        token = matches[0].extra.get("session") if len(matches) == 1 else None
+        token = matches[0].extra.get("session") if len(matches) == 1 and matches[0].can_cancel else None
         if token is None:
             raise LaundryNotFoundError("No matching cancellable e-vaskeri reservation")
         await self._get("User/Bookings4", session=token, action_result=RETURN_CANCELLED)
@@ -682,51 +686,62 @@ class KombineFlexProvider(LaundryProvider):
         payload: Mapping[str, Any],
         venues: Sequence[Venue],
         machines: Sequence[Machine],
+        rules: Sequence[ReservationRule],
         now: datetime,
     ) -> Iterator[Reservation]:
-        """Decode account reservations, independently of the BookNew quota rows."""
+        """Decode account reservations, independently of the BookNew quota counts."""
         local_today = now.astimezone(self._tz).date()
         for section, book in _ui_rows(payload, "Book"):
-            upcoming = section.get("Title") == "Dine kommende reservationer"
-            if not upcoming and book.get("Occupied") != 7:
+            if section.get("Title") != "Dine kommende reservationer" and book.get("Occupied") != 7:
                 continue
             info = list(coerce_iterable(book.get("Infos")))
-            if len(info) < 2 or not isinstance(info[0], str):
-                continue
+            name = info[0].strip() if info and isinstance(info[0], str) else None
             venue_labels = (section.get("Title"), *coerce_iterable(section.get("Description")))
             venue_ids = {venue.id for venue in venues if venue.name in venue_labels}
-            if not upcoming and not venue_ids and len(venues) != 1:
-                continue
-            # An account-level section may not name a venue; use a unique
-            # machine-name match across the live board if there is no hint.
+            # Account-level sections may not name a venue. Only attach the
+            # reservation to a board machine when its exact name is unambiguous.
             found = [
                 machine
                 for machine in machines
-                if machine.name == info[0].strip()
+                if machine.name.strip() == name
                 and (not venue_ids or machine.venue_id in venue_ids)
             ]
-            if len(found) != 1:
-                continue
-            day = _upcoming_date(book, local_today)
-            clock = re.search(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", str(info[1]))
+            if len(found) == 1:
+                venue_id, machine_id = found[0].venue_id, found[0].id
+            else:
+                _LOGGER.warning("No unique live-board machine for e-vaskeri reservation %r", name)
+                machine_id = None
+                if len(venue_ids) == 1:
+                    venue_id = next(iter(venue_ids))
+                elif len(venues) == 1:
+                    venue_id = venues[0].id
+                elif not venues:
+                    venue_id = slugify(self._server_name or "laundry")
+                else:
+                    venue_id = ""
+            first, last = _reservation_window(rules, venue_id, machine_id, name, book.get("CalendarId"))
+            day = _upcoming_date(book, local_today, first, last)
+            time_label = str(info[1]) if len(info) > 1 else ""
+            clock = re.search(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", time_label)
             if day is None or clock is None:
+                _LOGGER.warning(
+                    "Cannot resolve e-vaskeri reservation for %r (DayName=%r, Day=%r, Month=%r, time=%r)",
+                    name, book.get("DayName"), book.get("Day"), book.get("Month"), time_label,
+                )
                 continue
             h1, m1, h2, m2 = map(int, clock.groups())
             if h1 > 23 or m1 > 59 or h2 > 24 or m2 > 59 or (h2 == 24 and m2 != 0):
+                _LOGGER.warning("Invalid time %r for e-vaskeri reservation for %r on %s", time_label, name, day)
                 continue
             local_midnight = datetime.combine(day, datetime.min.time(), tzinfo=self._tz)
             start = local_midnight + timedelta(hours=h1, minutes=m1)
             end = local_midnight + timedelta(hours=h2, minutes=m2)
             if end < start:
                 end += timedelta(days=1)
-            token = _action_session(book.get("Session"))
             yield _make_reservation(
-                found[0],
-                start,
-                end,
-                now,
-                can_cancel=book.get("Text") == "Slet" or token is not None,
-                session=token,
+                venue_id, machine_id, name, start, end, now,
+                can_cancel=book.get("Text") == "Slet",
+                session=_action_session(book.get("Session")),
             )
 
     def _calendar_turns(
@@ -1527,28 +1542,77 @@ def _action_session(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _upcoming_date(book: Mapping[str, Any], today: date) -> date | None:
-    """Recover the year omitted by Bookings5 using its upcoming weekday/date."""
+def _reservation_window(
+    rules: Sequence[ReservationRule],
+    venue_id: str,
+    machine_id: str | None,
+    machine_name: str | None,
+    calendar_id: Any,
+) -> tuple[date | None, date | None]:
+    """Use a specific category, or a common window when the category is unknown."""
+    venue_rules = [rule for rule in rules if rule.venue_id == venue_id]
+    # Account rows normally use CalendarId=0 even when the real calendar is nonzero.
+    explicit_calendar = str(calendar_id) if calendar_id not in (None, 0, "0", "") else None
+    specific = [
+        rule
+        for rule in venue_rules
+        if explicit_calendar is not None and str(rule.extra.get("calendar_id")) == explicit_calendar
+    ]
+    covered = [
+        rule
+        for rule in venue_rules
+        if machine_id in rule.machine_ids
+        or (machine_id is None and machine_name and _label_covers(rule.label, machine_name))
+    ]
+    windows = {
+        (_calendar_date(rule.extra.get("window_from")), _calendar_date(rule.extra.get("window_to")))
+        for rule in (specific or covered or venue_rules)
+    }
+    return windows.pop() if len(windows) == 1 else (None, None)
+
+
+def _upcoming_date(
+    book: Mapping[str, Any], today: date, first: date | None = None, last: date | None = None
+) -> date | None:
+    """Resolve Day/Month within the local calendar window; use DayName as a hint."""
     weekdays = ("mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag")
-    weekday = str(book.get("DayName", "")).strip().casefold()
+    label = " ".join(str(book.get("DayName") or "").casefold().split()).removesuffix(" den")
     month = _MONTHS.get(str(book.get("Month", "")).strip().casefold())
     day = _first_int(str(book.get("Day", "")))
+    lower = max(today, first) if first else today
+    upper = last if last else date(min(lower.year + 1, date.max.year), 12, 31)
+    offset = {
+        "i dag": 0, "i aften": 0, "i morgen": 1, "i morgen aften": 1, "i overmorgen": 2,
+    }.get(label)
+    relative = today + timedelta(days=offset) if offset is not None else None
     if month is None or day is None:
+        if (
+            relative is not None
+            and lower <= relative <= upper
+            and month in (None, relative.month)
+            and day in (None, relative.day)
+        ):
+            return relative
         return None
-    # The live calendar can extend into the following year; a weekday avoids
-    # assigning a next-year booking to the same date in the current year.
-    for year in (today.year, today.year + 1, today.year + 2):
+
+    earliest = None
+    for year in range(lower.year, upper.year + 1):
         try:
             candidate = date(year, month, day)
         except ValueError:
             continue
-        if candidate >= today and (not weekday or weekday == weekdays[candidate.weekday()]):
-            return candidate
-    return None
+        if lower <= candidate <= upper:
+            earliest = earliest or candidate
+            if candidate == relative or label == weekdays[candidate.weekday()]:
+                return candidate
+    # Stale, unrecognized or missing labels cannot veto a valid absolute date.
+    return earliest
 
 
 def _make_reservation(
-    machine: Machine,
+    venue_id: str,
+    machine_id: str | None,
+    machine_name: str | None,
     start: datetime,
     end: datetime,
     now: datetime,
@@ -1559,10 +1623,10 @@ def _make_reservation(
     """Use the same public ID for a newly booked turn and a later account read."""
     start, end = start.astimezone(UTC), end.astimezone(UTC)
     return Reservation(
-        id=f"{machine.venue_id}:{machine.id}:{start.isoformat()}",
-        venue_id=machine.venue_id,
-        machine_id=machine.id,
-        machine_name=machine.name,
+        id=f"{venue_id}:{machine_id or machine_name or 'unknown'}:{start.isoformat()}",
+        venue_id=venue_id,
+        machine_id=machine_id,
+        machine_name=machine_name,
         start=start,
         end=end,
         can_cancel=can_cancel,

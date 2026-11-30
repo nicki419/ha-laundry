@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 from freezegun import freeze_time
@@ -319,6 +320,47 @@ async def test_snapshot_lists_own_bookings_without_exposing_action_tokens() -> N
     assert "cancel-token" not in repr(reservation)
 
 
+@pytest.mark.parametrize("variant", ["tomorrow", "weekday", "no-label", "unknown-machine"])
+@freeze_time("2026-11-30T19:00:00Z")
+async def test_upcoming_date_is_independent_of_label_and_board_match(variant, caplog) -> None:
+    bookings = load_json("kombine/bookings5_with_reservation.json")
+    row = load_json("kombine/upcoming_reservation_variants.json")[variant]
+    bookings["Sections"][0] = {
+        "Name": None, "Title": "Dine kommende reservationer", "Rows": [row],
+    }
+    live = load_json("kombine/live5.json")
+    live["Sections"][0]["Rows"][0]["Units"].append(
+        {"SVG": "unit5/tok-wash-3", "Text": " Vaskemaskine 3 ", "Status": "Fri"}
+    )
+    session = kombine_session(**{"User/Bookings5": bookings, "Location/Live5": live})
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+    assert [(rule.label, rule.remaining) for rule in snapshot.reservation_rules] == [
+        ("Vaskemaskine 2 - 6", 1), ("Vaskemaskine 7", 2),
+    ]
+    (reservation,) = snapshot.reservations
+    expected_day = 2 if variant == "weekday" else 1
+    tz = ZoneInfo("Europe/Copenhagen")
+    assert reservation.start.astimezone(tz).isoformat() == f"2026-12-0{expected_day}T17:00:00+01:00"
+    assert reservation.end.astimezone(tz).isoformat() == f"2026-12-0{expected_day}T19:00:00+01:00"
+    assert reservation.venue_id == "testvej_1"
+    assert reservation.can_cancel is True
+    token = row["Book"]["Session"]
+    assert reservation.extra["session"] == token
+    assert token not in repr(reservation) and token not in caplog.text
+    if variant == "unknown-machine":
+        assert reservation.machine_name == "Vaskemaskine ukendt"
+        assert reservation.machine_id is None
+        assert "Vaskemaskine ukendt" in caplog.text
+        machine_key = "Vaskemaskine ukendt"
+    else:
+        assert reservation.machine_name == "Vaskemaskine 3"
+        assert reservation.machine_id == "tok-wash-3"
+        machine_key = "tok-wash-3"
+    assert reservation.id == f"testvej_1:{machine_key}:2026-12-0{expected_day}T16:00:00+00:00"
+
+
 def _washer_6_session(*, second_venue=False):
     upcoming = load_json("kombine/upcoming_reservations.json")
     bookings = load_json("kombine/bookings5.json")
@@ -331,6 +373,60 @@ def _washer_6_session(*, second_venue=False):
         live["Sections"].append({"Name": "LiveL43", "Title": "Testvej 2", "Rows": []})
     session = kombine_session(**{"User/Bookings5": bookings, "Location/Live5": live})
     return session, upcoming
+
+
+@pytest.mark.parametrize(
+    ("label", "day", "month", "first", "last", "expected"),
+    [
+        ("i dag", 30, "november", None, None, date(2026, 11, 30)),
+        ("i aften", None, None, None, None, date(2026, 11, 30)),
+        ("i morgen aften", None, "december", None, None, date(2026, 12, 1)),
+        ("i overmorgen", 2, None, None, None, date(2026, 12, 2)),
+        ("ukendt", 1, "december", None, None, date(2026, 12, 1)),
+        ("i dag", 1, "december", None, None, date(2026, 12, 1)),
+        ("onsdag den", 1, "december", None, date(2028, 1, 4), date(2027, 12, 1)),
+        ("onsdag den", 1, "december", None, date(2026, 12, 31), date(2026, 12, 1)),
+        (None, 1, "januar", None, None, date(2027, 1, 1)),
+        (None, 1, "december", date(2027, 11, 30), date(2027, 12, 31), date(2027, 12, 1)),
+        ("i morgen", 1, "december", None, date(2026, 11, 30), None),
+        ("i morgen", 31, "november", None, None, None),
+    ],
+)
+def test_reservation_date_resolution_uses_bounded_absolute_candidates(
+    label, day, month, first, last, expected
+) -> None:
+    from custom_components.laundry_hub.providers.kombine_flex import _upcoming_date
+
+    book = {"DayName": label, "Day": day, "Month": month}
+    assert _upcoming_date(book, date(2026, 11, 30), first, last) == expected
+
+
+@freeze_time("2026-11-30T00:00:00Z")
+async def test_unresolvable_reservation_warns_with_row_details_but_not_token(caplog) -> None:
+    session, upcoming = _washer_6_session()
+    upcoming["Rows"][0]["Book"].update(DayName="ukendt", Day=32)
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+    assert not snapshot.reservations
+    assert "Vaskemaskine 6" in caplog.text and "Day=32" in caplog.text
+    assert "fixture-cancel-washer-6" not in caplog.text
+    assert snapshot.reservation_rules[0].remaining == 2
+
+
+@freeze_time("2026-11-30T00:00:00Z")
+async def test_snapshot_bounds_reservation_to_the_matched_machines_calendar() -> None:
+    session, upcoming = _washer_6_session()
+    upcoming["Rows"][0]["Book"].update(DayName=None, Day=1)
+    for calendar in session.responses["Location/Calendar4"]["Calendars"]:
+        if calendar["CalendarId"] == 1:
+            calendar.update(From="2027-11-30", To="2028-01-04")
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+    (reservation,) = snapshot.reservations
+    assert reservation.start == datetime(2027, 12, 1, 12, tzinfo=UTC)
+    assert snapshot.reservation_rules[0].remaining == 2
 
 
 @freeze_time("2026-11-30")
@@ -374,19 +470,21 @@ async def test_cancel_uses_fresh_token_for_snapshot_id_without_venue_hint() -> N
     assert provider.session_id == "user-session-1"
 
 
+@pytest.mark.parametrize("has_token", [True, False])
 @freeze_time("2026-11-30")
-async def test_upcoming_reservation_without_cancel_action_is_read_only() -> None:
+async def test_upcoming_reservation_without_cancel_action_is_read_only(has_token: bool) -> None:
     session, upcoming = _washer_6_session()
     book = upcoming["Rows"][0]["Book"]
     book.update(Text="Reservation", CalendarId=None)
-    book.pop("Session")
+    if not has_token:
+        book.pop("Session")
     book.pop("Occupied")
     provider = KombineFlexProvider(CONFIG, session=session)
     await provider.async_connect()
     (reservation,) = (await provider.async_fetch_snapshot()).reservations
 
     assert not reservation.can_cancel
-    assert "session" not in reservation.extra
+    assert reservation.extra.get("session") == book.get("Session")
     with pytest.raises(LaundryNotFoundError):
         await provider.async_cancel(reservation.id)
     assert "Bookings4" not in _operations(session)
