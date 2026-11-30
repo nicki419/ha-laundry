@@ -238,16 +238,16 @@ test("chips show balance, free machines and every quota", () => {
   const html = card.shadowRoot.innerHTML;
   assert.ok(html.includes("-12.00 DKK"), "balance chip");
   assert.ok(html.includes("9 free / 11"), "free machines chip");
-  assert.ok(html.includes("Vaskemaskine 2 - 6: 2 left"), "quota chip");
-  assert.ok(html.includes("Vaskemaskine 7: 0 left"), "second quota chip");
+  assert.ok(html.includes("Vaskemaskine 2 - 6: 2 bookings left"), "quota chip");
+  assert.ok(html.includes("Vaskemaskine 7: 0 bookings left"), "second quota chip");
 });
 
 test("each quota is its own section with its own machines", () => {
   const { card } = renderCard();
   const html = card.shadowRoot.innerHTML;
   assert.equal((html.match(/class="quota"/g) || []).length, 2, "two quota sections");
-  assert.ok(html.includes(`${2} reservation`), "quota text");
-  assert.ok(html.includes("no reservations left"), "an exhausted quota says so");
+  assert.ok(html.includes("2 left · can book 2 more"), "quota text");
+  assert.ok(html.includes("none left"), "an exhausted quota says so");
   // Machines are grouped under their quota, not in one flat list. Locate the
   // section containers themselves (the chips above also mention the labels).
   const sections = [...html.matchAll(/<div class="quota">/g)].map((match) => match.index);
@@ -264,6 +264,17 @@ test("slots of the selected machine are offered, taken ones not", () => {
   const html = card.shadowRoot.innerHTML;
   assert.ok(html.includes('data-start="2099-01-01T08:00:00+00:00"'), "free slot");
   assert.ok(/class="slot taken"[^>]*disabled/.test(html), "a taken slot is disabled");
+});
+
+test("each category keeps its own selected machine", () => {
+  // Two selected chips at once was confusing: selecting inside one category must
+  // not move the selection in another.
+  const { card } = renderCard();
+  card._selected = { "sensor.ryttervaenget_28_vaskemaskine_2_6_reservations_left": "washers-3" };
+  card._render();
+  const html = card.shadowRoot.innerHTML;
+  const selected = (html.match(/class="machine selected"/g) || []).length;
+  assert.equal(selected, 2, "one selection per category (the second falls back to its own default)");
 });
 
 test("running machines do not offer slots", () => {
@@ -305,7 +316,7 @@ test("a single room-wide quota renders as one section", () => {
   const { card } = renderCard(states);
   const html = card.shadowRoot.innerHTML;
   assert.equal((html.match(/class="quota"/g) || []).length, 1, "one section for a venue-wide limit");
-  assert.ok(html.includes("4 reservations left"));
+  assert.ok(html.includes("4 left · can book 4 more"));
 });
 
 test("a quota sensor without a venue name still attaches to its venue", () => {

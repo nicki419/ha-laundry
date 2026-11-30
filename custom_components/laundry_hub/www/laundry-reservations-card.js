@@ -93,6 +93,7 @@ const CARD_CSS = `
   .slot.free { border-color: color-mix(in srgb, var(--success-color, #43a047) 45%, transparent); }
   .slot.taken { opacity: 0.45; cursor: not-allowed; text-decoration: line-through; }
   .slot .slot-state { display: block; font-size: 0.68rem; color: var(--secondary-text-color); }
+  .reservation-note { font-size: 0.72rem; color: var(--secondary-text-color); margin: -2px 0 8px 2px; }
   .message { margin-top: 8px; font-size: 0.8rem; color: var(--error-color, #db4437); }
   .note { margin-top: 6px; font-size: 0.8rem; color: var(--secondary-text-color); }
   .foot { margin-top: 10px; font-size: 0.68rem; color: var(--secondary-text-color); opacity: 0.7; }
@@ -125,7 +126,7 @@ class LaundryReservationsCard extends HTMLElement {
     this._hass = undefined;
     this._config = {};
     this._signature = null;
-    this._selectedMachine = undefined;
+    this._selected = {};
     this._busy = false;
     this._message = undefined;
   }
@@ -137,7 +138,7 @@ class LaundryReservationsCard extends HTMLElement {
   setConfig(config) {
     this._config = config || {};
     this._signature = null;
-    this._selectedMachine = undefined;
+    this._selected = {};
     this._render();
   }
 
@@ -233,7 +234,12 @@ class LaundryReservationsCard extends HTMLElement {
   _buildSignature() {
     const venue = this._venue();
     if (!venue) return "none";
-    const parts = [venue.id, this._selectedMachine || "", this._busy ? "busy" : "", String(this._message || "")];
+    const parts = [
+      venue.id,
+      JSON.stringify(this._selected || {}),
+      this._busy ? "busy" : "",
+      String(this._message || ""),
+    ];
     for (const machine of venue.machines.values()) {
       parts.push(`${machine.id}:${machine.state}:${machine.slots.map((s) => `${s.start}${s.taken ? 1 : 0}`).join(",")}`);
     }
@@ -296,7 +302,7 @@ class LaundryReservationsCard extends HTMLElement {
             ? this._chip("mdi:washing-machine", `${venue.free} free / ${venue.total}`)
             : ""}
           ${quotaLeft.map((quota) =>
-            this._chip("mdi:calendar-check", `${this._escape(quota.label)}: ${quota.remaining} left`)
+            this._chip("mdi:calendar-check", `${this._escape(quota.label)}: ${quota.remaining} bookings left`)
           ).join("")}
         </div>
         ${this._renderReservations(reservations)}
@@ -329,8 +335,9 @@ class LaundryReservationsCard extends HTMLElement {
             <button class="action danger" data-cancel="${this._escape(booking.id)}"
               data-venue="${this._escape(booking.venueId)}"
               data-entry="${this._escape(booking.entryId || "")}"
+              title="${booking.can_cancel === false ? "This reservation cannot be cancelled" : "Cancel this reservation"}"
               ${booking.can_cancel === false || this._busy ? "disabled" : ""}>Cancel</button>
-          </div>`;
+          </div>${booking.can_cancel === false ? '<div class="reservation-note">The laundry does not allow this one to be cancelled.</div>' : ""}`;
         })
         .join("")}`;
   }
@@ -356,7 +363,9 @@ class LaundryReservationsCard extends HTMLElement {
         <div class="note">No machines are assigned to this category here.</div>
       </div>`;
     }
-    const selected = machines.find((machine) => machine.id === this._selectedMachine) || machines[0];
+    const selected =
+      machines.find((machine) => machine.id === (this._selected && this._selected[quota.entityId])) ||
+      machines[0];
     return `<div class="quota">
       <div class="quota-head">
         <span class="quota-label">${this._escape(quota.label)}</span>
@@ -366,7 +375,8 @@ class LaundryReservationsCard extends HTMLElement {
         ${machines
           .map(
             (machine) => `<button class="machine${machine.id === selected.id ? " selected" : ""}"
-              data-machine="${this._escape(machine.id)}" data-state="${this._escape(machine.state)}">
+              data-machine="${this._escape(machine.id)}" data-quota="${this._escape(quota.entityId)}"
+              data-state="${this._escape(machine.state)}">
               <span class="dot"></span>${this._escape(machine.name)}
             </button>`
           )
@@ -378,8 +388,8 @@ class LaundryReservationsCard extends HTMLElement {
 
   _quotaText(quota) {
     if (quota.remaining === undefined) return "";
-    if (quota.remaining <= 0) return "no reservations left";
-    return `${quota.remaining} reservation${quota.remaining === 1 ? "" : "s"} left`;
+    if (quota.remaining <= 0) return "none left";
+    return `${quota.remaining} left · can book ${quota.remaining} more`;
   }
 
   _renderSlots(venue, quota, machine) {
@@ -421,7 +431,8 @@ class LaundryReservationsCard extends HTMLElement {
     });
     this.shadowRoot.querySelectorAll("button[data-machine]").forEach((button) => {
       button.addEventListener("click", () => {
-        this._selectedMachine = button.getAttribute("data-machine");
+        const quotaId = button.getAttribute("data-quota");
+        this._selected = { ...(this._selected || {}), [quotaId]: button.getAttribute("data-machine") };
         this._signature = null;
         this._render();
       });
