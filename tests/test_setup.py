@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
 from fake_provider import FakeProvider
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -13,6 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from support import kombine_session, load_json
 
 from custom_components.laundry_hub.const import (
     CONF_CREDENTIALS,
@@ -22,6 +24,7 @@ from custom_components.laundry_hub.const import (
     EVENT_STATE_CHANGED,
 )
 from custom_components.laundry_hub.provider import LaundryAuthError, MachineState
+from custom_components.laundry_hub.providers.kombine_flex import KombineFlexProvider
 
 INIT_MODULE = "custom_components.laundry_hub.create_provider"
 CREDENTIALS = {"base_url": "https://laundry.example.com", "username": "nick", "password": "secret"}
@@ -76,7 +79,7 @@ async def test_setup_and_unload(hass: HomeAssistant, provider: FakeProvider) -> 
     assert entry.runtime_data.provider is provider
     assert hasattr(hass.services, "async_call")
 
-    for service in ("book", "cancel", "refresh"):
+    for service in ("book", "cancel", "refresh", "slots"):
         assert hass.services.has_service(DOMAIN, service)
 
     balance_id = _entity_id(hass, entry, "nordre_alle_12_balance")
@@ -105,6 +108,7 @@ async def test_setup_and_unload(hass: HomeAssistant, provider: FakeProvider) -> 
     assert entry.state is ConfigEntryState.NOT_LOADED
     assert provider.closed == 1
     assert not hass.services.has_service(DOMAIN, "book")
+    assert not hass.services.has_service(DOMAIN, "slots")
 
 
 async def test_setup_requires_auth_reauth(hass: HomeAssistant, provider: FakeProvider) -> None:
@@ -244,3 +248,81 @@ async def test_buttons_and_unique_ids(hass: HomeAssistant, provider: FakeProvide
     assert f"{entry.entry_id}_nordre_alle_12_refresh" in unique_ids
     assert f"{entry.entry_id}_nordre_alle_12_cancel_next_booking" in unique_ids
     assert f"{entry.entry_id}_nordre_alle_12_calendar" in unique_ids
+
+
+async def test_slots_service_validation_and_response(
+    hass: HomeAssistant, provider: FakeProvider
+) -> None:
+    entry = await _setup(hass, provider)
+    result = {
+        "machine_id": "tumbler_1",
+        "machine_name": "Tumbler",
+        "from": "2026-11-30",
+        "to": "2028-01-04",
+        "slots": [],
+    }
+
+    async def slots(machine_id, start_date, days, *, venue_id):
+        assert (machine_id, start_date, days, venue_id) == (
+            "tumbler_1",
+            date(2026, 12, 15),
+            1,
+            "nordre_alle_12",
+        )
+        return result
+
+    provider.async_slots = slots
+    payload = {
+        "machine_id": "tumbler_1",
+        "venue_id": "nordre_alle_12",
+        "entry_id": entry.entry_id,
+        "date": "2026-12-15",
+    }
+    assert (
+        await hass.services.async_call(
+            DOMAIN, "slots", payload, blocking=True, return_response=True
+        )
+        == result
+    )
+    for invalid in ({"days": 0}, {"days": 15}, {"days": 1.5}, {"date": "not a date"}):
+        with pytest.raises(vol.Invalid):
+            await hass.services.async_call(
+                DOMAIN, "slots", {**payload, **invalid}, blocking=True, return_response=True
+            )
+
+
+async def test_slots_service_reports_unsupported_provider(
+    hass: HomeAssistant, provider: FakeProvider
+) -> None:
+    await _setup(hass, provider)
+    with pytest.raises(HomeAssistantError, match="does not support browsing slots"):
+        await hass.services.async_call(
+            DOMAIN,
+            "slots",
+            {"machine_id": "tumbler_1", "date": "2026-12-15"},
+            blocking=True,
+            return_response=True,
+        )
+
+
+async def test_quota_sensor_publishes_calendar_window_by_category(hass: HomeAssistant) -> None:
+    calendar = load_json("kombine/calendar4.json")
+    calendar["Calendars"][0].update(From="2026-12-01T00:00:00", To="2028-01-03T00:00:00")
+    provider = KombineFlexProvider(
+        CREDENTIALS,
+        session=kombine_session(
+            **{
+                "Location/Calendar4": calendar,
+            }
+        ),
+    )
+    await _setup(hass, provider, **{CONF_VENUES: ["testvej_1"]})
+    quotas = {
+        state.attributes["calendar_id"]: state.attributes["booking_window"]
+        for state in hass.states.async_all()
+        if "calendar_id" in state.attributes
+    }
+    assert quotas == {
+        1: {"from": "2026-12-01", "to": "2028-01-03"},
+        2: {"from": "2026-11-30", "to": "2028-01-04"},
+    }

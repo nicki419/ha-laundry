@@ -20,7 +20,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, ClassVar
@@ -317,6 +317,19 @@ class LaundryProvider(ABC):
         return None
 
     # -- optional operations --------------------------------------------
+    async def async_slots(
+        self,
+        machine_id: str,
+        start_date: date,
+        days: int = 1,
+        *,
+        venue_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read a chunk of a machine's booking calendar without changing it."""
+        raise LaundryCapabilityError(
+            f"{self.display_name or self.provider_id} does not support browsing slots"
+        )
+
     async def async_book(
         self,
         machine_id: str,

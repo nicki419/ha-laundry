@@ -104,6 +104,15 @@ data:
   duration: 120           # minutes, optional
 response_variable: booking
 
+# Browse a machine's calendar (read-only; supported providers only)
+service: laundry_hub.slots
+data:
+  machine_id: vask_2
+  venue_id: nordre_alle_12
+  date: "2026-12-15"     # local date at the laundry
+  days: 1                # optional, 1–14 inclusive
+response_variable: availability
+
 # Cancel
 service: laundry_hub.cancel
 data:
@@ -112,6 +121,11 @@ data:
 # Poll now
 service: laundry_hub.refresh
 ```
+
+`laundry_hub.slots` returns `machine_id`, `machine_name`, the provider's
+`from` and `to` booking dates, and `slots` (`start`, `end`, `taken`, `mine`).
+The reservations card reads this service on demand, so the machine sensor's
+short slot preview doesn't limit the card's calendar.
 
 ## Events
 

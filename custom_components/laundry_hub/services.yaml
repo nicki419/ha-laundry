@@ -61,3 +61,33 @@ refresh:
         config_entry:
           integration: laundry_hub
       description: Poll one account instead of all of them.
+
+slots:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: laundry_hub
+      description: The Laundry Hub account to browse.
+    machine_id:
+      required: true
+      selector:
+        text:
+      description: Machine id from the machine status sensor.
+    venue_id:
+      selector:
+        text:
+      description: Laundry room id from the machine status sensor.
+    date:
+      required: true
+      selector:
+        date:
+      description: First date to fetch, in the laundry's local calendar.
+    days:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 14
+          step: 1
+      description: Number of calendar days to fetch.

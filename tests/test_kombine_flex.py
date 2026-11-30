@@ -8,7 +8,7 @@ Fixtures are the recorded responses with the venue and account texts replaced.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
@@ -609,3 +609,47 @@ async def test_calendar_slots_say_booked_or_free() -> None:
     assert all(not (m.extra.get("slots") or []) for m in dryers.values()), (
         "dryers have no booking calendar, so no schedule is invented"
     )
+
+
+async def test_slots_reads_only_requested_calendar_days_and_maps_marks() -> None:
+    page = load_json("kombine/calendar5.json")
+    calendar = page["Sections"][0]["Rows"][0]["Calendar"]
+    day = calendar["Days"][0]
+    day["Turns"].extend(
+        [
+            {"Type": 6, "Duration": 120, "Occupied": [8, 0]},
+            {"Type": 7, "Duration": 120, "Occupied": [7, 0]},
+        ]
+    )
+    calendar["Days"].append({**day, "Date": "2026-12-08"})
+    calendar["Days"].append({**day, "Date": "2026-12-09"})
+    session = kombine_session(**{"Location/Calendar5": page})
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    result = await provider.async_slots("tok-wash-2", date(2026, 12, 7), 2)
+    assert result == {
+        "machine_id": "tok-wash-2",
+        "machine_name": "Vaskemaskine 2",
+        "from": "2026-11-30",
+        "to": "2028-01-04",
+        "slots": [
+            {
+                "start": f"2026-12-{d:02}T{h:02}:00:00+00:00",
+                "end": f"2026-12-{d:02}T{h + 2:02}:00:00+00:00",
+                "taken": taken,
+                "mine": mine,
+            }
+            for d in (7, 8)
+            for h, taken, mine in ((6, False, False), (8, True, False), (10, True, True))
+        ],
+    }
+    assert parse_qs(urlsplit(session.calls[-1]["url"]).query)["days"] == ["2"]
+
+
+async def test_slots_outside_window_are_empty_without_calendar_query() -> None:
+    session = kombine_session()
+    provider = KombineFlexProvider(CONFIG, session=session)
+    await provider.async_connect()
+    result = await provider.async_slots("tok-wash-2", date(2028, 1, 5), 14)
+    assert (result["from"], result["to"], result["slots"]) == ("2026-11-30", "2028-01-04", [])
+    assert "Calendar5" not in _operations(session)

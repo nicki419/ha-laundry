@@ -34,6 +34,7 @@ ATTR_RESERVATION_ID: Final = "reservation_id"
 ATTR_BALANCE: Final = "balance"
 
 SERVICE_BOOK: Final = "book"
+SERVICE_SLOTS: Final = "slots"
 SERVICE_CANCEL: Final = "cancel"
 SERVICE_REFRESH: Final = "refresh"
 

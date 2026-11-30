@@ -34,7 +34,7 @@ class FakeNode {
 
   fire(type, event) {
     const handler = this.listeners.get(type);
-    if (handler) handler(event);
+    if (handler && !this._tag?.includes(" disabled")) return handler(event);
   }
 }
 
@@ -61,14 +61,12 @@ class FakeShadowRoot {
   }
 
   _matching(selector) {
-    const attr = {
-      "button[data-book]": "data-book=",
-      "button[data-cancel]": "data-cancel=",
-      "button[data-machine]": "data-machine=",
-    }[selector];
+    const attr = selector.match(/^button\[(data-[\w-]+)\]$/)?.[1];
     if (!attr) return [];
-    return this._buttons.filter((button) => button._tag.includes(attr));
+    return this._buttons.filter((button) => button._attrs.has(attr));
   }
+
+  querySelector(selector) { return this._matching(selector)[0]; }
 
   querySelectorAll(selector) {
     return this._matching(selector);
@@ -91,13 +89,24 @@ class FakeBase {
   }
 }
 
-const FakeElement = FakeBase;
+class FakeOverlay extends FakeShadowRoot {
+  style = {};
+  remove() { this.parentNode.children = this.parentNode.children.filter((child) => child !== this); }
+}
 
 function loadCard() {
   const tags = {};
+  const document = new FakeNode();
+  document.removeEventListener = (type) => document.listeners.delete(type);
+  document.createElement = () => new FakeOverlay();
+  document.body = { children: [], appendChild(node) { this.children.push(node); node.parentNode = this; } };
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : ["2026-11-30T12:00:00Z"])); }
+    static now() { return new this().getTime(); }
+  }
   const context = vm.createContext({
     console,
-    Date,
+    Date: FakeDate,
     Math,
     JSON,
     Map,
@@ -108,7 +117,7 @@ function loadCard() {
     Object,
     Array,
     HTMLElement: FakeBase,
-    document: { createElement: () => new FakeElement() },
+    document,
     customElements: {
       get: (name) => tags[name],
       define: (name, klass) => {
@@ -118,7 +127,7 @@ function loadCard() {
     window: { customCards: [], setInterval: () => 1, clearInterval: () => {} },
   });
   vm.runInContext(CARD_SOURCE, context, { filename: CARD_PATH });
-  return { Card: tags["laundry-reservations-card-v1"], tags };
+  return { Card: tags["laundry-reservations-card-v1"], tags, document };
 }
 
 const VENUE = "ryttervaenget_28";
@@ -158,6 +167,7 @@ function quotaState(entityId, label, remaining, machineIds, extra = {}) {
       enabled: true,
       exhausted: remaining <= 0,
       machine_ids: machineIds,
+      booking_window: { from: "2026-11-30", to: "2026-12-01" },
       ...extra,
     },
   };
@@ -213,13 +223,27 @@ function baseStates() {
   };
 }
 
-function renderCard(states = baseStates(), config = {}) {
-  const { Card } = loadCard();
+const TURN = "2026-11-30T16:00:00+00:00";
+const turn = (start = TURN, taken = false, mine = false) => ({ start, end: start, taken, mine });
+
+function renderCard(states = baseStates(), config = {}, mock) {
+  const { Card, document } = loadCard();
   const card = new Card();
   const calls = [];
+  let booked = false;
   card.setConfig({ type: "custom:laundry-reservations-card", ...config });
-  card.hass = { states, callService: async (domain, service, data) => calls.push({ domain, service, data }) };
-  return { card, calls };
+  card.hass = { states, callService: async (domain, service, data, target, notify, returnResponse) => {
+    calls.push({ domain, service, data, returnResponse });
+    if (mock) return mock(service, data);
+    if (service === "book") booked = true;
+    if (service === "slots") return { response: {
+      from: "2026-11-30", to: "2026-12-01", slots: data.date === "2026-11-30"
+        ? [turn(TURN, booked, booked), turn("2026-11-30T18:00:00+00:00", true)] : [],
+    } };
+  } };
+  const open = (id = "washers-3") => card.shadowRoot.querySelectorAll("button[data-machine]")
+    .find((button) => button.getAttribute("data-machine") === id).fire("click");
+  return { card, calls, document, open };
 }
 
 // -- rendering ------------------------------------------------------------
@@ -238,16 +262,16 @@ test("chips show balance, free machines and every quota", () => {
   const html = card.shadowRoot.innerHTML;
   assert.ok(html.includes("-12.00 DKK"), "balance chip");
   assert.ok(html.includes("9 free / 11"), "free machines chip");
-  assert.ok(html.includes("Vaskemaskine 2 - 6: 2 bookings left"), "quota chip");
-  assert.ok(html.includes("Vaskemaskine 7: 0 bookings left"), "second quota chip");
+  assert.ok(html.includes("Vaskemaskine 2 - 6: 2 left"), "quota chip");
+  assert.ok(html.includes("Vaskemaskine 7: 0 left"), "second quota chip");
 });
 
 test("each quota is its own section with its own machines", () => {
   const { card } = renderCard();
   const html = card.shadowRoot.innerHTML;
   assert.equal((html.match(/class="quota"/g) || []).length, 2, "two quota sections");
-  assert.ok(html.includes("2 left · can book 2 more"), "quota text");
-  assert.ok(html.includes("none left"), "an exhausted quota says so");
+  assert.ok(html.includes("2 reservations left"), "quota text");
+  assert.ok(html.includes("No reservations left"), "an exhausted quota says so");
   // Machines are grouped under their quota, not in one flat list. Locate the
   // section containers themselves (the chips above also mention the labels).
   const sections = [...html.matchAll(/<div class="quota">/g)].map((match) => match.index);
@@ -259,41 +283,79 @@ test("each quota is its own section with its own machines", () => {
   assert.ok(machine7 > secondQuota, "machine 7 sits in its own category");
 });
 
-test("slots of the selected machine are offered, taken ones not", () => {
-  const { card } = renderCard();
-  const html = card.shadowRoot.innerHTML;
-  assert.ok(html.includes('data-start="2099-01-01T08:00:00+00:00"'), "free slot");
-  assert.ok(/class="slot taken"[^>]*disabled/.test(html), "a taken slot is disabled");
-});
-
-test("each category keeps its own selected machine", () => {
-  // Two selected chips at once was confusing: selecting inside one category must
-  // not move the selection in another.
-  const { card } = renderCard();
-  card._selected = { "sensor.ryttervaenget_28_vaskemaskine_2_6_reservations_left": "washers-3" };
-  card._render();
-  const html = card.shadowRoot.innerHTML;
-  const selected = (html.match(/class="machine selected"/g) || []).length;
-  assert.equal(selected, 2, "one selection per category (the second falls back to its own default)");
-});
-
-test("running machines do not offer slots", () => {
-  const { card } = renderCard();
-  card._selectedMachine = "washers-7";
-  card._render();
-  const html = card.shadowRoot.innerHTML;
-  assert.ok(html.includes("Vaskemaskine 7 is running now"), html.slice(0, 400));
-});
-
-test("an exhausted quota blocks booking in that category only", () => {
+test("one remaining reservation uses the singular", () => {
   const states = baseStates();
-  states["sensor.ryttervaenget_28_vaskemaskine_7_reservations_left"] = quotaState(
-    "sensor.ryttervaenget_28_vaskemaskine_7_reservations_left", "Vaskemaskine 7", 0, ["washers-3"],
-  );
+  states["sensor.ryttervaenget_28_vaskemaskine_2_6_reservations_left"].state = "1";
   const { card } = renderCard(states);
-  const html = card.shadowRoot.innerHTML;
-  assert.ok(html.includes("cancel one above to free a slot"), "explains how to unblock");
-  assert.ok(/data-book="washers-3"[^>]*disabled/.test(html), "booking is disabled while exhausted");
+  assert.match(card.shadowRoot.innerHTML, /Vaskemaskine 2 - 6: 1 left/);
+  assert.match(card.shadowRoot.innerHTML, /1 reservation left/);
+});
+
+test("machine click opens one body overlay; slots never appear inline", async () => {
+  const { card, document, open, calls } = renderCard();
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /data-book=/);
+  assert.equal(document.body.children.length, 0);
+  await open();
+  assert.equal(document.body.children.length, 1);
+  const [overlay] = document.body.children;
+  assert.match(overlay.style.cssText, /position:fixed/);
+  assert.match(overlay.innerHTML, /<style>/);
+  assert.match(overlay.innerHTML, /Vaskemaskine 3/);
+  assert.match(overlay.innerHTML, /class="[^"]*slot taken"[^>]*disabled/);
+  assert.match(overlay.innerHTML, /Bookable until/i);
+  assert.equal(calls[0].returnResponse, true);
+  assert.equal(calls[0].data.date, "2026-11-30");
+});
+
+test("pages one day at a time, stops at both bounds, and Escape closes", async () => {
+  const { document, open, calls } = renderCard();
+  await open();
+  const [overlay] = document.body.children;
+  assert.match(overlay.innerHTML, /data-prev[^>]*disabled/);
+  await overlay.querySelector("button[data-next]").fire("click");
+  assert.match(overlay.innerHTML, /data-next[^>]*disabled/);
+  assert.match(overlay.innerHTML, /No turns/);
+  await overlay.querySelector("button[data-prev]").fire("click");
+  assert.deepEqual(calls.map((c) => c.data.date), ["2026-11-30", "2026-12-01", "2026-11-30"]);
+  assert.equal(document.body.children.length, 1);
+  document.fire("keydown", { key: "Escape" });
+  assert.equal(document.body.children.length, 0);
+  assert.equal(document.listeners.has("keydown"), false);
+});
+
+test("opens on the first free day, beyond the sensor preview", async () => {
+  const states = baseStates();
+  states["sensor.ryttervaenget_28_vaskemaskine_2_6_reservations_left"].attributes.booking_window.to = "2026-12-15";
+  const { document, open, calls } = renderCard(states, {}, (_, data) => ({ response: {
+    from: "2026-11-30", to: "2026-12-15", slots: data.date === "2026-12-01"
+      ? [turn("2026-12-10T16:00:00+00:00"), turn("2026-12-11T16:00:00+00:00")] : [],
+  } }));
+  await open();
+  assert.deepEqual(calls.map(({data}) => [data.date, data.days]), [["2026-11-30", 1], ["2026-12-01", 14]]);
+  assert.match(document.body.children[0].innerHTML, /data-start="2026-12-10T16/);
+  assert.doesNotMatch(document.body.children[0].innerHTML, /data-start="2026-12-11T16/);
+});
+
+test("a running machine can still open its calendar but an exhausted quota blocks booking", async () => {
+  const { card, document, open } = renderCard();
+  assert.match(card.shadowRoot.innerHTML, /data-state="running"[^>]*>[\s\S]*?Vaskemaskine 7[\s\S]*?running/);
+  await open("washers-7");
+  const html = document.body.children[0].innerHTML;
+  assert.match(html, /cancel one above to free a slot/);
+  assert.match(html, /data-start=[^>]*disabled/);
+});
+
+test("the close button, backdrop, and disconnect remove the overlay", async () => {
+  const { card, document, open } = renderCard();
+  await open();
+  document.body.children[0].querySelector("button[data-close]").fire("click");
+  assert.equal(document.body.children.length, 0);
+  await open();
+  document.body.children[0].querySelector("button[data-backdrop]").fire("click");
+  assert.equal(document.body.children.length, 0);
+  await open();
+  card.disconnectedCallback();
+  assert.equal(document.body.children.length, 0);
 });
 
 test("a provider without booking says so instead of showing dead buttons", () => {
@@ -316,7 +378,7 @@ test("a single room-wide quota renders as one section", () => {
   const { card } = renderCard(states);
   const html = card.shadowRoot.innerHTML;
   assert.equal((html.match(/class="quota"/g) || []).length, 1, "one section for a venue-wide limit");
-  assert.ok(html.includes("4 left · can book 4 more"));
+  assert.ok(html.includes("4 reservations left"));
 });
 
 test("a quota sensor without a venue name still attaches to its venue", () => {
@@ -332,20 +394,22 @@ test("a quota sensor without a venue name still attaches to its venue", () => {
 });
 
 // -- actions --------------------------------------------------------------
-test("booking a slot calls the book service with machine and start", async () => {
-  const { card, calls } = renderCard();
-  const button = card.shadowRoot.querySelectorAll("button[data-book]")[0];
-  button._attrs = new Map([
-    ["data-book", "washers-3"], ["data-start", "2099-01-01T08:00:00+00:00"],
-    ["data-venue", VENUE], ["data-entry", "entry1"],
-  ]);
-  await card._book(button);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].domain, "laundry_hub");
-  assert.equal(calls[0].service, "book");
-  assert.equal(calls[0].data.machine_id, "washers-3");
-  assert.equal(calls[0].data.start, "2099-01-01T08:00:00+00:00");
-  assert.equal(calls[0].data.entry_id, "entry1");
+test("booking refreshes the same day to show Yours and then closes", async () => {
+  const { card, calls, document, open } = renderCard();
+  await open();
+  const [overlay] = document.body.children;
+  const nodes = overlay.querySelectorAll("button[data-book]");
+  await nodes[0].fire("click");
+  assert.deepEqual(calls.map((c) => c.service), ["slots", "book", "slots"]);
+  assert.equal(calls[1].data.machine_id, "washers-3");
+  assert.equal(calls[1].data.start, TURN);
+  assert.equal(calls[1].data.venue_id, VENUE);
+  assert.equal(calls[1].data.entry_id, "entry1");
+  assert.equal(calls[1].returnResponse, true);
+  assert.equal(calls[2].data.date, calls[0].data.date);
+  assert.match(overlay.innerHTML, /Yours/);
+  assert.equal(document.body.children.length, 0);
+  assert.match(card.shadowRoot.innerHTML, /Reserved Vaskemaskine 3/);
 });
 
 test("cancelling a reservation calls the cancel service", async () => {
@@ -359,20 +423,34 @@ test("cancelling a reservation calls the cancel service", async () => {
   assert.equal(calls[0].data.reservation_id, "res-1");
 });
 
-test("a failed booking is reported, not swallowed", async () => {
-  const { Card } = loadCard();
-  const card = new Card();
-  card.setConfig({ type: "custom:laundry-reservations-card" });
-  card.hass = {
-    states: baseStates(),
-    callService: async () => {
-      throw new Error("no reservations left");
-    },
-  };
-  const button = card.shadowRoot.querySelectorAll("button[data-book]")[0];
-  button._attrs = new Map([["data-book", "washers-3"], ["data-start", "2099-01-01T08:00:00+00:00"]]);
-  await card._book(button);
-  assert.ok(card.shadowRoot.innerHTML.includes("no reservations left"), "the reason is shown to the user");
+test("a failed booking is shown in the modal without closing it", async () => {
+  const { document, open } = renderCard(baseStates(), {}, (service) => {
+    if (service === "book") throw new Error("no reservations left");
+    return { response: { from: "2026-11-30", to: "2026-12-01", slots: [turn()] } };
+  });
+  await open();
+  const [overlay] = document.body.children;
+  await overlay.querySelector("button[data-book]").fire("click");
+  assert.match(overlay.innerHTML, /no reservations left/);
+  assert.equal(document.body.children.length, 1);
+});
+
+test("an ambiguous booking response is checked against the calendar without retrying the write", async () => {
+  let committed = false;
+  const { card, document, open, calls } = renderCard(baseStates(), {}, (service) => {
+    if (service === "book") {
+      committed = true;
+      throw new Error("Connection lost after sending the request");
+    }
+    return { response: { from: "2026-11-30", to: "2026-12-01", slots: [turn(TURN, committed, committed)] } };
+  });
+  await open();
+  const [overlay] = document.body.children;
+  await overlay.querySelector("button[data-book]").fire("click");
+  assert.deepEqual(calls.map((c) => c.service), ["slots", "book", "slots"]);
+  assert.match(overlay.innerHTML, /Yours/);
+  assert.equal(document.body.children.length, 0);
+  assert.match(card.shadowRoot.innerHTML, /Reserved Vaskemaskine 3/);
 });
 
 test("no entities means a clear message, not a blank card", () => {

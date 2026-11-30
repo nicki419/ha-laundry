@@ -19,8 +19,9 @@ from .const import (
     SERVICE_BOOK,
     SERVICE_CANCEL,
     SERVICE_REFRESH,
+    SERVICE_SLOTS,
 )
-from .provider import LaundryCapabilityError
+from .provider import LaundryCapabilityError, LaundryError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,16 @@ SERVICE_BOOK_SCHEMA = vol.Schema(
         vol.Optional(ATTR_VENUE_ID): cv.string,
         vol.Optional("start"): cv.datetime,
         vol.Optional("duration", default=180): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+    }
+)
+
+SERVICE_SLOTS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("entry_id"): cv.string,
+        vol.Required(ATTR_MACHINE_ID): cv.string,
+        vol.Optional(ATTR_VENUE_ID): cv.string,
+        vol.Required("date"): cv.date,
+        vol.Optional("days", default=1): vol.All(int, vol.Range(min=1, max=14)),
     }
 )
 
@@ -54,7 +65,13 @@ def _runtimes(hass: HomeAssistant) -> list[Any]:
     ]
 
 
-def _find_runtime(hass: HomeAssistant, entry_id: str | None, *, machine_id: str | None = None):
+def _find_runtime(
+    hass: HomeAssistant,
+    entry_id: str | None,
+    *,
+    machine_id: str | None = None,
+    venue_id: str | None = None,
+):
     """Return the runtime that owns a machine, or the only loaded runtime."""
     runtimes = _runtimes(hass)
     if entry_id is not None:
@@ -65,7 +82,10 @@ def _find_runtime(hass: HomeAssistant, entry_id: str | None, *, machine_id: str 
     if machine_id is not None:
         for runtime in runtimes:
             snapshot = runtime.coordinator.data
-            if snapshot and snapshot.machine(machine_id):
+            if snapshot and any(
+                machine.id == machine_id and (venue_id is None or machine.venue_id == venue_id)
+                for machine in snapshot.machines
+            ):
                 return runtime
         raise HomeAssistantError(f"No loaded Laundry Hub entry knows machine {machine_id}")
     if len(runtimes) == 1:
@@ -76,7 +96,7 @@ def _find_runtime(hass: HomeAssistant, entry_id: str | None, *, machine_id: str 
 
 
 async def async_register_services(hass: HomeAssistant) -> None:
-    """Register the book/cancel/refresh services exactly once."""
+    """Register the actions exactly once."""
 
     async def _async_book(call: ServiceCall) -> ServiceResponse:
         machine_id = call.data[ATTR_MACHINE_ID]
@@ -102,6 +122,19 @@ async def async_register_services(hass: HomeAssistant) -> None:
             "can_cancel": reservation.can_cancel,
         }
 
+    async def _async_slots(call: ServiceCall) -> ServiceResponse:
+        machine_id = call.data[ATTR_MACHINE_ID]
+        venue_id = call.data.get(ATTR_VENUE_ID)
+        runtime = _find_runtime(
+            hass, call.data.get("entry_id"), machine_id=machine_id, venue_id=venue_id
+        )
+        try:
+            return await runtime.provider.async_slots(
+                machine_id, call.data["date"], call.data["days"], venue_id=venue_id
+            )
+        except LaundryError as err:
+            raise HomeAssistantError(str(err)) from err
+
     async def _async_cancel(call: ServiceCall) -> None:
         reservation_id = str(call.data[ATTR_RESERVATION_ID])
         runtime = _find_runtime(hass, call.data.get("entry_id"))
@@ -126,6 +159,14 @@ async def async_register_services(hass: HomeAssistant) -> None:
             schema=SERVICE_BOOK_SCHEMA,
             supports_response=SupportsResponse.ONLY,
         )
+    if not hass.services.has_service(DOMAIN, SERVICE_SLOTS):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SLOTS,
+            _async_slots,
+            schema=SERVICE_SLOTS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
     if not hass.services.has_service(DOMAIN, SERVICE_CANCEL):
         hass.services.async_register(
             DOMAIN, SERVICE_CANCEL, _async_cancel, schema=SERVICE_CANCEL_SCHEMA
@@ -138,6 +179,6 @@ async def async_register_services(hass: HomeAssistant) -> None:
 
 def async_unregister_services(hass: HomeAssistant) -> None:
     """Remove the services when the last entry is unloaded."""
-    for service in (SERVICE_BOOK, SERVICE_CANCEL, SERVICE_REFRESH):
+    for service in (SERVICE_BOOK, SERVICE_CANCEL, SERVICE_REFRESH, SERVICE_SLOTS):
         if hass.services.has_service(DOMAIN, service):
             hass.services.async_remove(DOMAIN, service)

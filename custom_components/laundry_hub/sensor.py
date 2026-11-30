@@ -270,6 +270,7 @@ class LaundryReservationQuotaSensor(VenueEntity, SensorEntity):
         rule = self._rule
         if rule is None:
             return {}
+        booking_window = {"from": rule.extra.get("window_from"), "to": rule.extra.get("window_to")}
         return {
             **self.extra_state_attributes_common,
             "venue_id": rule.venue_id,
@@ -281,6 +282,8 @@ class LaundryReservationQuotaSensor(VenueEntity, SensorEntity):
             "machine_ids": list(rule.machine_ids),
             "calendar_id": rule.extra.get("calendar_id"),
             "location_id": rule.extra.get("location_id"),
+            **({"booking_window": booking_window} if all(booking_window.values()) else {}),
+            "booking_timezone": rule.extra.get("booking_timezone"),
         }
 
 

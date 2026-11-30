@@ -425,7 +425,7 @@ class KombineFlexProvider(LaundryProvider):
 
         account = self._parse_account_summary(home)
         venues, machines = self._parse_live_board(live)
-        rules = self._parse_booking_rules(bookings, venues, machines)
+        rules = self._parse_booking_rules(bookings, venues, machines, calendar=calendar)
         machines = _with_history(
             machines,
             self._parse_messages(messages),
@@ -468,6 +468,107 @@ class KombineFlexProvider(LaundryProvider):
         )
 
     # -- operations -------------------------------------------------------
+    async def _booking_context(
+        self, machine_id: str, venue_id: str | None
+    ) -> tuple[Machine, Venue, ReservationRule]:
+        """Resolve the public machine ID to its unique vendor calendar."""
+        venues, machines = self._parse_live_board(await self._get("Location/Live5"))
+        candidates = [
+            machine
+            for machine in machines
+            if machine.id == machine_id and (venue_id is None or machine.venue_id == venue_id)
+        ]
+        if len(candidates) != 1:
+            raise LaundryNotFoundError("No unique e-vaskeri machine matches the request")
+        machine = candidates[0]
+        (venue,) = [venue for venue in venues if venue.id == machine.venue_id]
+        bookings = await self._get("User/Bookings5")
+        rules = [
+            rule
+            for rule in self._parse_booking_rules(bookings, venues, machines)
+            if rule.venue_id == machine.venue_id and machine.id in rule.machine_ids
+        ]
+        if len(rules) != 1 or rules[0].extra.get("calendar_id") is None:
+            raise LaundryBookingError("No unique booking calendar is available for this machine")
+        return machine, venue, rules[0]
+
+    async def async_slots(
+        self,
+        machine_id: str,
+        start_date: date,
+        days: int = 1,
+        *,
+        venue_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read one machine's turns in the requested calendar date range."""
+        if not self._session_id:
+            raise LaundryAuthError("Not logged in")
+        if type(days) is not int or not 1 <= days <= 14:
+            raise LaundryBookingError("days must be an integer from 1 to 14")
+        machine, venue, rule = await self._booking_context(machine_id, venue_id)
+        first = _calendar_date(rule.extra.get("window_from"))
+        last = _calendar_date(rule.extra.get("window_to"))
+        slots: list[dict[str, Any]] = []
+        query_start = max(start_date, first) if first else start_date
+        query_days = days - (query_start - start_date).days
+        if last:
+            query_days = min(query_days, (last - query_start).days + 1)
+        if query_days > 0:
+            calendar_id = rule.extra["calendar_id"]
+            page = await self._get(
+                "Location/Calendar5",
+                date=query_start.isoformat(),
+                days=query_days,
+                calendarid=calendar_id,
+            )
+            for section, calendar in _ui_rows(page, "Calendar"):
+                if str(calendar.get("CalendarId")) != str(calendar_id) or (
+                    section.get("Title") and section["Title"] != venue.name
+                ):
+                    continue
+                positions = [
+                    i
+                    for i, unit in enumerate(_ui_objects(calendar.get("Units")))
+                    if unit.get("Text") == machine.name
+                ]
+                if len(positions) != 1:
+                    continue
+                position = positions[0]
+                first = _calendar_date(calendar.get("From")) or first
+                last = _calendar_date(calendar.get("To")) or last
+                for day in _ui_objects(calendar.get("Days")):
+                    actual = _calendar_date(day.get("Date"))
+                    if (
+                        actual is None
+                        or not 0 <= (actual - query_start).days < query_days
+                        or (first and actual < first)
+                        or (last and actual > last)
+                    ):
+                        # The API can substitute today for an invalid request.
+                        continue
+                    for turn, begin, end in self._calendar_turns(calendar, day, actual):
+                        occupied = list(coerce_iterable(turn.get("Occupied")))
+                        if turn.get("Type") in (3, 4) or position >= len(occupied):
+                            continue
+                        code = _int_or_none(occupied[position])
+                        if code is None:
+                            continue
+                        slots.append(
+                            {
+                                "start": begin.isoformat(),
+                                "end": end.isoformat(),
+                                "taken": code != 0,
+                                "mine": code == 7,
+                            }
+                        )
+        return {
+            "machine_id": machine.id,
+            "machine_name": machine.name,
+            "from": first.isoformat() if first else None,
+            "to": last.isoformat() if last else None,
+            "slots": sorted(slots, key=lambda slot: slot["start"]),
+        }
+
     async def async_book(
         self,
         machine_id: str,
@@ -487,25 +588,7 @@ class KombineFlexProvider(LaundryProvider):
         requested = as_utc(start)
         if requested is not None and requested < now:
             raise LaundryBookingError("The requested turn has already started")
-        venues, machines = self._parse_live_board(await self._get("Location/Live5"))
-        candidates = [
-            machine
-            for machine in machines
-            if machine.id == machine_id and (venue_id is None or machine.venue_id == venue_id)
-        ]
-        if len(candidates) != 1:
-            raise LaundryNotFoundError("No unique e-vaskeri machine matches the request")
-        machine = candidates[0]
-        (venue,) = [venue for venue in venues if venue.id == machine.venue_id]
-        bookings = await self._get("User/Bookings5")
-        rules = [
-            rule
-            for rule in self._parse_booking_rules(bookings, venues, machines)
-            if rule.venue_id == machine.venue_id and machine.id in rule.machine_ids
-        ]
-        if len(rules) != 1 or rules[0].extra.get("calendar_id") is None:
-            raise LaundryBookingError("No unique booking calendar is available for this machine")
-        rule = rules[0]
+        machine, venue, rule = await self._booking_context(machine_id, venue_id)
         if not rule.enabled or rule.exhausted:
             raise LaundryBookingError("No reservations are available for this category")
         params = {
@@ -642,11 +725,8 @@ class KombineFlexProvider(LaundryProvider):
         self, calendar: Mapping[str, Any], day: Mapping[str, Any], date_value: Any
     ) -> Iterator[tuple[Mapping[str, Any], datetime, datetime]]:
         """Read turn boundaries using the vendor's local clock and signed Crop."""
-        if not date_value:
-            return
-        try:
-            local_day = date.fromisoformat(str(date_value)[:10])
-        except ValueError:
+        local_day = _calendar_date(date_value)
+        if local_day is None:
             return
         midnight = datetime.combine(local_day, datetime.min.time(), tzinfo=self._tz)
         minute = int(_extract_number(calendar.get("Start")) or 0)
@@ -849,6 +929,8 @@ class KombineFlexProvider(LaundryProvider):
         bookings: Mapping[str, Any],
         venues: Sequence[Venue],
         machines: Sequence[Machine],
+        *,
+        calendar: Mapping[str, Any] | None = None,
     ) -> list[ReservationRule]:
         """Return the reservation quotas from a ``User/Bookings5`` payload.
 
@@ -891,6 +973,18 @@ class KombineFlexProvider(LaundryProvider):
                     for machine in machines
                     if machine.venue_id == venue.id and _label_covers(label, machine.name)
                 )
+                first = _calendar_date(entry.get("From"))
+                last = _calendar_date(entry.get("To"))
+                for group in _ui_objects((calendar or {}).get("Calendars")):
+                    if str(group.get("CalendarId")) == str(entry["CalendarId"]) and (
+                        str(group.get("LocationId")) == str(location_id)
+                        if group.get("LocationId") is not None
+                        else str(group.get("Text") or "").startswith(f"{venue.name},")
+                        or len(venues) == 1
+                    ):
+                        first = _calendar_date(group.get("From")) or first
+                        last = _calendar_date(group.get("To")) or last
+                        break
                 rules.append(
                     ReservationRule(
                         id=f"{venue.id}:{entry.get('CalendarId') or slugify(label)}",
@@ -903,8 +997,9 @@ class KombineFlexProvider(LaundryProvider):
                         extra={
                             "calendar_id": entry.get("CalendarId"),
                             "location_id": entry.get("LocationId"),
-                            "window_from": entry.get("From"),
-                            "window_to": entry.get("To"),
+                            "window_from": first.isoformat() if first else None,
+                            "window_to": last.isoformat() if last else None,
+                            "booking_timezone": str(self._tz),
                             "foot": foot,
                         },
                     )
@@ -1231,6 +1326,14 @@ def now_plus(delta: timedelta) -> datetime:
 def _ui_objects(value: Any) -> Iterator[Mapping[str, Any]]:
     """Iterate over object nodes, ignoring unrelated UI nodes."""
     return (item for item in coerce_iterable(value) if isinstance(item, Mapping))
+
+
+def _calendar_date(value: Any) -> date | None:
+    """Read the vendor's local date without converting it to UTC."""
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
 
 
 def _ui_rows(
