@@ -22,15 +22,20 @@ const CARD_PATH = join(HERE, "..", "..", "custom_components", "laundry_hub", "ww
 const CARD_SOURCE = readFileSync(CARD_PATH, "utf8");
 
 class FakeNode {
-  constructor() {
+  constructor(markup = "") {
+    this.markup = markup;
     this.listeners = new Map();
+  }
+
+  getAttribute(name) {
+    return this.markup.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1] ?? null;
   }
 
   addEventListener(type, handler) {
     this.listeners.set(type, handler);
   }
 
-  fire(type, event) {
+  fire(type, event = { target: this }) {
     const handler = this.listeners.get(type);
     if (handler) handler(event);
   }
@@ -52,20 +57,23 @@ class FakeShadowRoot {
   }
 
   querySelector(selector) {
-    const attr = {
-      ".venue-select": 'class="venue-select"',
-      "button[data-show-all]": "data-show-all",
-      "button[data-toggle-all]": "data-toggle-all",
-    }[selector];
-    if (attr && this._html.includes(attr)) {
-      if (!this._nodes.has(selector)) this._nodes.set(selector, new FakeNode());
-      return this._nodes.get(selector);
-    }
-    return null;
+    const markup = {
+      ".venue-select": /<select\b[^>]* class="venue-select"[^>]*>/,
+      "button[data-show-all]": /<button\b[^>]*\sdata-show-all\b[^>]*>/,
+      "button[data-toggle-all]": /<button\b[^>]*\sdata-toggle-all\b[^>]*>/,
+      "button[data-cancel]": /<button\b[^>]*\sdata-cancel\b[^>]*>/,
+      "button[data-book]": /<button\b[^>]*\sdata-book\b[^>]*>/,
+      ".booking": /<div\b[^>]* class="booking"[^>]*>/,
+      ".booking-text": /<div\b[^>]* class="booking-text"[^>]*>/,
+    }[selector]?.exec(this._html)?.[0];
+    if (!markup) return null;
+    if (!this._nodes.has(selector)) this._nodes.set(selector, new FakeNode(markup));
+    return this._nodes.get(selector);
   }
 
-  querySelectorAll() {
-    return [];
+  querySelectorAll(selector) {
+    const node = this.querySelector(selector);
+    return node ? [node] : [];
   }
 
   appendChild() {}
@@ -508,6 +516,47 @@ test("Book stays available when the provider can book", () => {
   card.setConfig({ type: "custom:laundry-hub-card" });
   card.hass = hass;
   assert.ok(card.shadowRoot.innerHTML.includes("data-book"));
+});
+
+test("upcoming reservations leave no trace on the machine board", () => {
+  const room = venueSensor("room", "Laundry room", "Mock account", 1);
+  const states = [room, machineSensor("room", "Laundry room", "m1", "Washer 1", "available")];
+  const { card: withoutReservations } = renderCard(states);
+  const start = "2099-06-15T12:15:00Z";
+  const reservationSensor = ["sensor.laundry_room_next_booking", {
+    state: start,
+    attributes: {
+      ...room[1].attributes,
+      bookings: [{
+        id: "reservation-1",
+        machine: "Upcoming Washer",
+        start,
+        end: "2099-06-15T13:15:00Z",
+        can_cancel: true,
+      }],
+    },
+  }];
+  const serviceCalls = [];
+  const hass = makeHass([...states, reservationSensor]);
+  hass.callService = async (domain, service) => { serviceCalls.push(`${domain}/${service}`); };
+  const { Card } = loadCard();
+  const card = new Card();
+  card.setConfig({ type: "custom:laundry-hub-card" });
+  card.hass = hass;
+
+  const root = card.shadowRoot;
+  const formerCancelButton = root.querySelector("button[data-cancel]");
+  for (const selector of [".booking", ".booking-text", "button[data-cancel]"]) {
+    root.querySelector(selector)?.fire("click");
+  }
+  assert.deepEqual(serviceCalls, [], "no click in the former reservation area should call laundry_hub/cancel");
+  assert.equal(formerCancelButton, null);
+  assert.doesNotMatch(root.innerHTML, /\bdata-cancel\b|Upcoming Washer|next booking|upcoming reservations|>\s*reservations\s*<|>\s*cancel\s*<|release the slot|cannot be cancelled/i);
+  assert.equal(root.innerHTML, withoutReservations.shadowRoot.innerHTML,
+    "an upcoming reservation should not change the rendered board, including any time or heading");
+
+  root.querySelector("button[data-book]").fire("click");
+  assert.deepEqual(serviceCalls, ["laundry_hub/book"], "the machine's Book action still works");
 });
 
 test("washers and dryers are listed as separate groups", () => {

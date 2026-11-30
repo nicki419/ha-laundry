@@ -2,9 +2,9 @@
  * Laundry Hub card — dependency-free Lovelace card.
  *
  * Shows one laundry room (or several): machine tiles with live state and a
- * countdown, the account balance, the next booking with a cancel action, and a
- * book action per machine. Everything is read from entity attributes published
- * by the Laundry Hub integration, so no extra backend is involved.
+ * countdown, the account balance, and a book action per machine. Everything is
+ * read from entity attributes published by the Laundry Hub integration, so no
+ * extra backend is involved.
  *
  * Config:
  *   type: custom:laundry-hub-card
@@ -56,7 +56,7 @@ const STATE_ICON = {
   unknown: "mdi:help-circle-outline",
 };
 
-const CARD_VERSION = "0.5.0";
+const CARD_VERSION = "0.6.0";
 
 /**
  * Styles for the machine dialog, which is mounted on document.body (outside the
@@ -131,13 +131,6 @@ const CARD_CSS = `
   }
   button.action:hover { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   button.action:disabled { opacity: 0.45; cursor: not-allowed; }
-  .booking {
-    margin-top: 12px; padding: 10px; border-radius: 10px;
-    background: var(--secondary-background-color, rgba(127,127,127,0.1));
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  }
-  .booking-text { font-size: 0.85rem; color: var(--primary-text-color); }
-  .booking-sub { font-size: 0.75rem; color: var(--secondary-text-color); }
   .empty { color: var(--secondary-text-color); font-size: 0.85rem; }
   .group-title { font-size: 0.78rem; font-weight: 500; letter-spacing: 0.02em;
     text-transform: uppercase; color: var(--secondary-text-color); margin: 14px 0 8px; }
@@ -246,13 +239,11 @@ class LaundryHubCard extends HTMLElement {
           account: attrs.account || attrs.provider_name,
           machines: new Map(),
           balance: undefined,
-          bookings: [],
           alerts: [],
         });
       }
       const venue = venues.get(attrs.venue_id);
       if (attrs.balance_display) venue.balance = attrs.balance_display;
-      if (Array.isArray(attrs.bookings)) venue.bookings = attrs.bookings;
 
       if (!attrs.machine_id) continue;
       // The status sensor is the machine's identity. Other per-machine sensors
@@ -433,7 +424,7 @@ class LaundryHubCard extends HTMLElement {
           )
           .join(",");
         const alerts = (venue.alerts || []).map((alert) => `${alert.entityId}:${alert.state}`).join(",");
-        return `${venue.id}|${venue.balance || ""}|${venue.bookings.length}|${machines}|${alerts}`;
+        return `${venue.id}|${venue.balance || ""}|${machines}|${alerts}`;
       })
       .join(";");
   }
@@ -577,16 +568,6 @@ class LaundryHubCard extends HTMLElement {
         );
       }
     }
-    const next = this._nextBooking(venue);
-    const booking = next
-      ? `<div class="booking">
-           <div>
-             <div class="booking-text">${this._escape(next.machine || "Booking")} — ${this._formatRange(next.start, next.end)}</div>
-             <div class="booking-sub">${next.can_cancel ? "Tap cancel to release the slot" : "This booking cannot be cancelled"}</div>
-           </div>
-           <button class="action" data-cancel="${this._escape(next.id)}" ${next.can_cancel ? "" : "disabled"}>Cancel</button>
-         </div>`
-      : "";
     const emptyMessage = runningOnly
       ? "Nothing is running right now — tap All machines to see the whole room."
       : "No machines reported for this laundry room.";
@@ -614,7 +595,6 @@ class LaundryHubCard extends HTMLElement {
       ${this._renderRoomAlerts(venue)}
       <div class="chips">${chips.join("")}</div>
       ${machinesHtml}
-      ${booking}
       ${allLink}
     `;
   }
@@ -783,9 +763,6 @@ class LaundryHubCard extends HTMLElement {
     this.shadowRoot.querySelectorAll("button[data-book]").forEach((button) => {
       button.addEventListener("click", () => this._book(button));
     });
-    this.shadowRoot.querySelectorAll("button[data-cancel]").forEach((button) => {
-      button.addEventListener("click", () => this._cancel(button));
-    });
     this.shadowRoot.querySelectorAll("[data-detail]").forEach((tile) => {
       tile.addEventListener("click", (event) => {
         if (event.target.closest("button")) return;
@@ -857,20 +834,6 @@ class LaundryHubCard extends HTMLElement {
     }
   }
 
-  async _cancel(button) {
-    const reservationId = button.getAttribute("data-cancel");
-    button.disabled = true;
-    try {
-      await this._hass.callService("laundry_hub", "cancel", {
-        reservation_id: reservationId,
-      });
-    } catch (err) {
-      this._showError(`Cancelling failed: ${err.message || err}`);
-    } finally {
-      button.disabled = false;
-    }
-  }
-
   _showError(message) {
     const card = this.shadowRoot.querySelector("ha-card");
     if (!card) return;
@@ -904,25 +867,6 @@ class LaundryHubCard extends HTMLElement {
       return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
     }
     return `${minutes}:${String(seconds).padStart(2, "0")}`;
-  }
-
-  _nextBooking(venue) {
-    const now = Date.now();
-    return (venue.bookings || [])
-      .filter((booking) => new Date(booking.end).getTime() >= now)
-      .sort((a, b) => new Date(a.start) - new Date(b.start))[0];
-  }
-
-  _formatRange(start, end) {
-    const startDate = new Date(start);
-    const endDate = new Date(end);
-    const time = (date) =>
-      date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const sameDay = startDate.toDateString() === endDate.toDateString();
-    const day = startDate.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
-    return sameDay
-      ? `${day} ${time(startDate)}–${time(endDate)}`
-      : `${day} ${time(startDate)} → ${endDate.toLocaleDateString([], { day: "numeric", month: "short" })} ${time(endDate)}`;
   }
 
   _escape(value) {
@@ -1062,7 +1006,7 @@ for (const type of [ELEMENT_V2, "laundry-hub-card"]) {
   window.customCards.push({
     type,
     name: type === ELEMENT_V2 ? "Laundry Hub" : "Laundry Hub (legacy name)",
-    description: "Machine board, balance and bookings for a communal laundry room.",
+    description: "Machine board and account balance for a communal laundry room.",
     preview: false,
     documentationURL: "https://github.com/nicki419/ha-laundry",
   });
