@@ -9,7 +9,9 @@
  * Config:
  *   type: custom:laundry-hub-card
  *   title: Laundry room          (optional)
- *   venue: nordre_alle_12        (optional — default: every venue found)
+ *   venue: nordre_alle_12        (optional — pin one room; default: selector
+ *                                 across every venue found, remembering the
+ *                                 last picked room in localStorage)
  *   compact: false               (optional)
  */
 
@@ -57,6 +59,14 @@ const CARD_CSS = `
     color: var(--primary-text-color);
   }
   .chip ha-icon { --mdc-icon-size: 15px; }
+  .venue-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .venue-label { font-size: 0.78rem; color: var(--secondary-text-color); }
+  .venue-select {
+    font: inherit; font-size: 0.85rem; padding: 5px 8px; border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(127,127,127,0.3));
+    background: var(--secondary-background-color, rgba(127,127,127,0.1));
+    color: var(--primary-text-color);
+  }
   .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .machine {
     border: 1px solid var(--divider-color, rgba(127,127,127,0.25));
@@ -96,8 +106,9 @@ class LaundryHubCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._hass = undefined;
     this._config = {};
-    this._signature = "";
+    this._signature = null;
     this._timer = undefined;
+    this._selectedVenueId = undefined;
   }
 
   static getStubConfig(hass) {
@@ -110,7 +121,7 @@ class LaundryHubCard extends HTMLElement {
 
   setConfig(config) {
     this._config = config || {};
-    this._signature = "";
+    this._signature = null;
     this._render();
   }
 
@@ -161,22 +172,71 @@ class LaundryHubCard extends HTMLElement {
       const venue = venues.get(attrs.venue_id);
       if (attrs.balance_display) venue.balance = attrs.balance_display;
       if (Array.isArray(attrs.bookings)) venue.bookings = attrs.bookings;
-      if (attrs.machine_id && MACHINE_STATES.includes(state.state)) {
-        venue.machines.set(attrs.machine_id, {
-          id: attrs.machine_id,
-          name: attrs.name && !attrs.name.includes("Status") ? attrs.name : (attrs.machine_id || "").replace(/_/g, " "),
-          state: state.state,
-          kind: attrs.kind || "unknown",
-          availableAt: attrs.available_at || null,
-          program: state.state === "running" ? attrs.program : undefined,
-          rawStatus: attrs.raw_status,
-          bookable: attrs.bookable !== false,
-        });
-      }
+
+      if (!attrs.machine_id) continue;
+      // The status sensor is the machine's identity. Other per-machine sensors
+      // (remaining time, power, …) carry machine_id too but must not add a tile.
+      const isStatus =
+        MACHINE_STATES.includes(state.state) ||
+        entityId.endsWith("_status") ||
+        attrs.device_class === "enum";
+      if (!isStatus) continue;
+
+      const remaining = attrs.remaining == null ? null : Number(attrs.remaining);
+      const availableAt =
+        attrs.available_at ||
+        (Number.isFinite(remaining) && remaining > 0
+          ? new Date(Date.now() + remaining * 60000).toISOString()
+          : null);
+      venue.machines.set(attrs.machine_id, {
+        id: attrs.machine_id,
+        name:
+          attrs.machine_name ||
+          (attrs.name && !String(attrs.name).includes("Status")
+            ? attrs.name
+            : String(attrs.machine_id || "").replace(/_/g, " ")),
+        state: MACHINE_STATES.includes(state.state)
+          ? state.state
+          : state.state === "unavailable"
+            ? "offline"
+            : "unknown",
+        kind: attrs.kind || "unknown",
+        availableAt,
+        program:
+          MACHINE_STATES.includes(state.state) && state.state === "running"
+            ? attrs.program
+            : undefined,
+        rawStatus: attrs.raw_status,
+        bookable: attrs.bookable !== false,
+      });
     }
-    return [...venues.values()].filter(
-      (venue) => !this._config.venue || venue.id === this._config.venue
-    );
+    return [...venues.values()];
+  }
+
+  _storedVenue() {
+    try {
+      return window.localStorage.getItem("laundry-hub-card.venue") || undefined;
+    } catch (error) {
+      return undefined;
+    }
+  }
+
+  _activeVenue(venues) {
+    if (!venues.length) return undefined;
+    const wanted = this._selectedVenueId || this._storedVenue();
+    return venues.find((venue) => venue.id === wanted) || venues[0];
+  }
+
+  _selectVenue(venueId) {
+    if (!venueId) return;
+    this._selectedVenueId = venueId;
+    try {
+      window.localStorage.setItem("laundry-hub-card.venue", venueId);
+    } catch (error) {
+      // Private browsing / blocked storage: selection still works for this card.
+    }
+    this._signature = null;
+    this._render();
   }
 
   _buildSignature() {
@@ -198,24 +258,46 @@ class LaundryHubCard extends HTMLElement {
       this.shadowRoot.innerHTML = `<style>${CARD_CSS}</style><ha-card><div class="empty">Loading…</div></ha-card>`;
       return;
     }
-    const venues = this._venues();
+    const allVenues = this._venues();
+    const venues = this._config.venue
+      ? allVenues.filter((venue) => venue.id === this._config.venue)
+      : allVenues;
     if (!venues.length) {
+      const message = this._config.venue
+        ? `Laundry room “${this._escape(this._config.venue)}” was not found.`
+        : "No Laundry Hub entities found. Set up the integration first.";
       this.shadowRoot.innerHTML = `<style>${CARD_CSS}</style><ha-card>
-        <div class="empty">No Laundry Hub entities found. Set up the integration first.</div>
+        <div class="empty">${message}</div>
       </ha-card>`;
       return;
     }
-    const title = this._config.title || venues.map((v) => v.name).join(" · ");
-    const body = venues.map((venue) => this._renderVenue(venue)).join("");
+    const venue = this._activeVenue(venues);
+    const title = this._config.title || venue.name;
+    const selector = venues.length > 1 ? this._renderVenueSelect(venues, venue) : "";
     this.shadowRoot.innerHTML = `<style>${CARD_CSS}</style>
       <ha-card>
         <div class="header">
           <span class="title">${this._escape(title)}</span>
-          <span class="account">${this._escape(venues[0].account || "")}</span>
+          <span class="account">${this._escape(venue.account || "")}</span>
         </div>
-        ${body}
+        ${selector}
+        ${this._renderVenue(venue)}
       </ha-card>`;
     this._bindActions();
+  }
+
+  _renderVenueSelect(venues, active) {
+    return `<div class="venue-bar">
+        <label class="venue-label" for="venue-select">Laundry room</label>
+        <select id="venue-select" class="venue-select">
+          ${venues
+            .map(
+              (venue) =>
+                `<option value="${this._escape(venue.id)}" ${venue.id === active.id ? "selected" : ""}>${this._escape(venue.name)}</option>`
+            )
+            .join("")}
+        </select>
+      </div>`;
   }
 
   _renderVenue(venue) {
@@ -240,9 +322,12 @@ class LaundryHubCard extends HTMLElement {
            <button class="action" data-cancel="${this._escape(next.id)}" ${next.can_cancel ? "" : "disabled"}>Cancel</button>
          </div>`
       : "";
+    const machinesHtml = machines.length
+      ? `<div class="grid">${machines.map((m) => this._renderMachine(venue, m)).join("")}</div>`
+      : `<div class="empty">No machines reported for this laundry room.</div>`;
     return `
       <div class="chips">${chips.join("")}</div>
-      <div class="grid">${machines.map((m) => this._renderMachine(venue, m)).join("")}</div>
+      ${machinesHtml}
       ${booking}
     `;
   }
@@ -251,7 +336,7 @@ class LaundryHubCard extends HTMLElement {
     const colour = this._stateColour(machine.state);
     const countdown = this._countdown(machine.availableAt);
     return `
-      <div class="machine" style="--machine-color:${colour}">
+      <div class="machine" data-machine-id="${this._escape(machine.id)}" data-venue-id="${this._escape(venue.id)}" style="--machine-color:${colour}">
         <div class="machine-name">${this._escape(machine.name)}</div>
         <div class="machine-kind">${this._escape(machine.kind.replace(/_/g, " "))}</div>
         <div class="machine-state">
@@ -288,6 +373,10 @@ class LaundryHubCard extends HTMLElement {
 
   // -- actions ----------------------------------------------------------
   _bindActions() {
+    const select = this.shadowRoot.querySelector(".venue-select");
+    if (select) {
+      select.addEventListener("change", (event) => this._selectVenue(event.target.value));
+    }
     this.shadowRoot.querySelectorAll("button[data-book]").forEach((button) => {
       button.addEventListener("click", () => this._book(button));
     });
