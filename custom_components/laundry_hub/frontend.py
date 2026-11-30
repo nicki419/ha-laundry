@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
@@ -47,9 +48,14 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
 
         from homeassistant.components.frontend import add_extra_js_url
 
-        add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+        # Cache-bust with the *content*, not the integration version: Home
+        # Assistant injects this URL into every page, the browser keeps ES
+        # modules per URL, and a version string that never changes means a card
+        # update is never picked up (the phone keeps running the first build).
+        digest = hashlib.sha256((www_dir / CARD_FILENAME).read_bytes()).hexdigest()[:10]
+        add_extra_js_url(hass, f"{CARD_URL}?v={digest}")
         hass.data[DATA_FRONTEND] = True
-        _LOGGER.debug("Laundry Hub card available at %s", CARD_URL)
+        _LOGGER.debug("Laundry Hub card available at %s (v=%s)", CARD_URL, digest)
     except Exception as err:
         _LOGGER.debug("Could not register the Laundry Hub card: %s", err)
         hass.data[DATA_FRONTEND] = False

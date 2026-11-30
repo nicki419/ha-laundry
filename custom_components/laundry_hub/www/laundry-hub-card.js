@@ -56,7 +56,7 @@ const STATE_ICON = {
   unknown: "mdi:help-circle-outline",
 };
 
-const CARD_VERSION = "0.4.0";
+const CARD_VERSION = "0.4.1";
 
 /**
  * Styles for the machine dialog, which is mounted on document.body (outside the

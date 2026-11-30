@@ -7,7 +7,7 @@ from typing import Final
 
 DOMAIN: Final = "laundry_hub"
 NAME: Final = "Laundry Hub"
-VERSION: Final = "0.1.0"
+VERSION: Final = "0.4.1"
 
 PLATFORMS: Final = ("sensor", "binary_sensor", "button", "calendar")
 

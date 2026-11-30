@@ -17,6 +17,9 @@ VERSION=$(sha256sum "$SRC" | cut -c1-8)
 NAME="laundry-hub-card-${VERSION}.js"
 REMOTE="/config/www/community/laundry-hub-card/${NAME}"
 
+# Two copies matter: the component's own www/ (served by the integration via
+# add_extra_js_url) and the /local/ path used by a manual Lovelace resource.
+scp -q -i "$KEY" "$SRC" "root@${HOST}:/config/custom_components/laundry_hub/www/laundry-hub-card.js"
 scp -q -i "$KEY" "$SRC" "root@${HOST}:${REMOTE}"
 echo "uploaded ${NAME}"
 
