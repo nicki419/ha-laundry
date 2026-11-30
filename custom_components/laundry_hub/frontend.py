@@ -22,7 +22,7 @@ CARD_PATH = f"/{DOMAIN}/card/{CARD_FILENAME}"
 # added to every frontend page; the others are served for dashboards to load.
 CARDS: tuple[tuple[str, bool], ...] = (
     ("laundry-hub-card.js", True),
-    ("laundry-reservations-card.js", False),
+    ("laundry-reservations-card.js", True),
 )
 
 
