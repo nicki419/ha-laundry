@@ -17,6 +17,7 @@ from support import FakeSession, kombine_session, load_json
 from custom_components.laundry_hub.provider import (
     LaundryAuthError,
     LaundryCapabilityError,
+    Machine,
     MachineKind,
     MachineState,
     ReservationScope,
@@ -214,6 +215,8 @@ def test_category_labels_cover_machines_by_number() -> None:
         ("Ledig", None, MachineState.AVAILABLE),
         ("Ude af drift", None, MachineState.OFFLINE),
         ("I stykker", None, MachineState.OUT_OF_ORDER),
+        ("Færdig", None, MachineState.FINISHED),
+        ("færdig", None, MachineState.FINISHED),
         ("Something new", timedelta(minutes=5), MachineState.RUNNING),
         ("Something new", None, MachineState.UNKNOWN),
     ],
@@ -248,3 +251,59 @@ def test_balance_parsing_handles_danish_decimals_and_negative_values() -> None:
     account = provider._parse_account_summary(home)
     assert account.balance == Decimal("-1234.50")
     assert account.currency == "DKK"
+
+
+# -- programme / my-runs ------------------------------------------------
+@pytest.mark.parametrize(
+    ("process", "program", "temperature"),
+    [
+        ("Resttid 36 minutter", None, None),
+        ("Resttid 1 time 5 minutter", None, None),
+        ("Kulørt 60° · Resttid 12 minutter", "Kulørt 60°", 60),
+        ("Finvask 30 grader, Resttid 8 minutter", "Finvask 30 grader", 30),
+        ("Strygeprogram", "Strygeprogram", None),
+        ("60°", None, 60),
+        ("", None, None),
+    ],
+)
+def test_programme_is_read_from_the_process_field(
+    process: str, program: str | None, temperature: int | None
+) -> None:
+    """Only what the field actually contains is reported."""
+    assert KombineFlexProvider._parse_program(process) == (program, temperature)
+
+
+def test_my_run_needs_a_reservation_that_covers_now() -> None:
+    """A machine is only marked as mine while one of my reservations covers now."""
+    from dataclasses import replace
+
+    from custom_components.laundry_hub.provider import Reservation
+    from custom_components.laundry_hub.providers.kombine_flex import _mark_my_runs
+
+    snapshot_machines = (
+        Machine(
+            id="tok-wash-1",
+            name="Vaskemaskine 1",
+            venue_id="testvej_1",
+            kind=MachineKind.WASHER,
+            state=MachineState.RUNNING,
+        ),
+    )
+    now = datetime.now(UTC)
+    active = Reservation(
+        id="r1",
+        venue_id="testvej_1",
+        start=now - timedelta(minutes=10),
+        end=now + timedelta(minutes=50),
+        machine_id="tok-wash-1",
+    )
+    past = replace(active, id="r2", start=now - timedelta(hours=3), end=now - timedelta(hours=1))
+
+    assert _mark_my_runs(snapshot_machines, ())[0].booked_by_me is False
+    assert _mark_my_runs(snapshot_machines, (active,))[0].booked_by_me is True
+    assert _mark_my_runs(snapshot_machines, (past,))[0].booked_by_me is False
+
+
+def test_programme_capability_is_advertised() -> None:
+    """The sensor platform only creates programme sensors when this is True."""
+    assert _provider().capabilities.machine_programs is True

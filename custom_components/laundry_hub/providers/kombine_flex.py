@@ -38,6 +38,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 from urllib.parse import quote, urlencode, urlparse
@@ -124,6 +125,9 @@ _STATE_WORDS: dict[str, MachineState] = {
     "finished": MachineState.FINISHED,
     "ended": MachineState.FINISHED,
     "afsluttet": MachineState.FINISHED,
+    "færdig": MachineState.FINISHED,
+    "faerdig": MachineState.FINISHED,
+    "vasket": MachineState.FINISHED,
     "booked": MachineState.RESERVED,
     "reserved": MachineState.RESERVED,
     "reserveret": MachineState.RESERVED,
@@ -189,6 +193,7 @@ class KombineFlexProvider(LaundryProvider):
         cancellation=False,
         reservations_included_in_snapshot=False,
         statement=True,
+        machine_programs=True,
     )
     config_fields: ClassVar[Sequence[Mapping[str, Any]]] = (
         {
@@ -396,6 +401,7 @@ class KombineFlexProvider(LaundryProvider):
         account = self._parse_account_summary(home)
         venues, machines = self._parse_live_board(live)
         rules = self._parse_booking_rules(bookings, venues, machines)
+        machines = _mark_my_runs(machines, ())
 
         if not venues:
             venues = [
@@ -476,6 +482,7 @@ class KombineFlexProvider(LaundryProvider):
                 raw_status = str(unit.get("Status") or "")
                 process = str(unit.get("Process") or "")
                 remaining = self._parse_remaining(process) if process else None
+                program, temperature = self._parse_program(process) if process else (None, None)
                 machines.append(
                     Machine(
                         id=machine_id,
@@ -484,6 +491,8 @@ class KombineFlexProvider(LaundryProvider):
                         kind=self._map_kind(unit_name),
                         state=self._map_state(raw_status, remaining),
                         remaining=remaining,
+                        program=program,
+                        temperature=temperature,
                         available_at=(
                             now_plus(remaining) if remaining and remaining > timedelta(0) else None
                         ),
@@ -650,6 +659,31 @@ class KombineFlexProvider(LaundryProvider):
         return None
 
     @staticmethod
+    def _parse_program(value: Any) -> tuple[str | None, int | None]:
+        """Split the programme label and temperature out of ``Process``.
+
+        The field carries whichever parts the machine reports, e.g.
+        ``"Resttid 36 minutter"`` (time only) or
+        ``"Kulørt 60° · Resttid 12 minutter"`` (programme, temperature and time).
+        Only what is actually present is returned — nothing is invented.
+        """
+        if not value:
+            return None, None
+        text = str(value).strip()
+        temperature = None
+        match = re.search(r"(\d{2,3})\s*(?:°|grader|\bC\b)", text)
+        if match:
+            temperature = int(match.group(1))
+        without_remaining = re.sub(
+            r"(?:resttid|remaining|tid)\b[^·,;]*$", "", text, flags=re.IGNORECASE
+        ).strip(" ·,;:-")
+        if not without_remaining:
+            return None, temperature
+        if re.fullmatch(r"\d{2,3}\s*°?", without_remaining):
+            return None, temperature
+        return without_remaining, temperature
+
+    @staticmethod
     def _parse_remaining(value: Any) -> timedelta | None:
         """Return a remaining-time delta from Danish/English process text."""
         if not value:
@@ -692,6 +726,32 @@ class KombineFlexProvider(LaundryProvider):
             if any(word in lowered for word in words):
                 return kind
         return MachineKind.UNKNOWN
+
+
+def _mark_my_runs(
+    machines: Sequence[Machine], reservations: Sequence[Reservation]
+) -> list[Machine]:
+    """Mark machines whose current run belongs to this account.
+
+    The live board does not say who started a machine, so the only evidence
+    available is the account's own reservations: a reservation that covers *now*
+    means the machine running right now is mine. With no reservations (or before
+    the booking flow exists) nothing is claimed.
+    """
+    if not reservations:
+        return list(machines)
+    now = datetime.now(UTC)
+    active = {
+        reservation.machine_id
+        for reservation in reservations
+        if reservation.machine_id and reservation.start <= now < reservation.end
+    }
+    if not active:
+        return list(machines)
+    return [
+        replace(machine, booked_by_me=True) if machine.id in active else machine
+        for machine in machines
+    ]
 
 
 def _first_int(text: str) -> int | None:
@@ -744,86 +804,6 @@ def now_plus(delta: timedelta) -> datetime:
         raise LaundryCapabilityError("Cancelling e-vaskeri bookings is not implemented yet")
 
     # -- parsing helpers --------------------------------------------------
-    def _parse_time(self, value: Any) -> datetime | None:
-        """Parse a vendor timestamp (ISO, epoch seconds/millis or dotted date)."""
-        if value in (None, "", 0, "0"):
-            return None
-        if isinstance(value, (int, float)):
-            seconds = float(value)
-            if seconds > 1e11:  # milliseconds
-                seconds /= 1000.0
-            return datetime.fromtimestamp(seconds, UTC)
-        text = str(value).strip()
-        if re.fullmatch(r"\d{10,13}", text):
-            return self._parse_time(int(text))
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        try:
-            parsed = datetime.fromisoformat(text)
-        except ValueError:
-            for fmt in ("%d-%m-%Y %H:%M", "%Y-%m-%d %H:%M", "%Y%m%d%H%M%S", "%d/%m/%Y %H:%M"):
-                try:
-                    parsed = datetime.strptime(text, fmt)
-                    break
-                except ValueError:
-                    continue
-            else:
-                return None
-        return as_utc(parsed)
-
-    def _combine(self, date_part: Any, time_part: Any) -> datetime | None:
-        """Combine a vendor date and time into one aware datetime."""
-        if not date_part or not time_part:
-            return None
-        text = f"{str(date_part).strip()} {str(time_part).strip()}"
-        for fmt in ("%Y-%m-%d %H:%M", "%d-%m-%Y %H:%M", "%d/%m/%Y %H:%M", "%Y%m%d %H:%M"):
-            try:
-                return as_utc(datetime.strptime(text, fmt))
-            except ValueError:
-                continue
-        return None
-
-    @staticmethod
-    def _parse_remaining(value: Any) -> timedelta | None:
-        """Return a remaining-time delta from minutes/seconds/``mm:ss`` text."""
-        if value is None:
-            return None
-        if isinstance(value, str) and ":" in value:
-            parts = value.split(":")
-            try:
-                minutes, seconds = int(parts[0]), int(parts[-1])
-                return timedelta(minutes=minutes, seconds=seconds)
-            except ValueError:
-                return None
-        number = _extract_number(value)
-        if number is None:
-            return None
-        return timedelta(seconds=number) if number > 600 else timedelta(minutes=number)
-
-    @staticmethod
-    def _map_state(raw: str, ready: datetime | None, started: datetime | None) -> MachineState:
-        """Normalise a vendor state word, falling back to timestamps."""
-        key = re.sub(r"[\s_-]+", "", raw.strip().lower())
-        for word, state in _STATE_WORDS.items():
-            if re.sub(r"[\s_-]+", "", word) == key:
-                return state
-        now = datetime.now(UTC)
-        if ready and ready > now:
-            return MachineState.RUNNING
-        if ready and ready <= now:
-            return MachineState.FINISHED
-        if started:
-            return MachineState.RUNNING
-        return MachineState.UNKNOWN
-
-    @staticmethod
-    def _map_kind(name: str) -> MachineKind:
-        """Guess the appliance kind from its name."""
-        lowered = name.lower()
-        for words, kind in _KIND_WORDS:
-            if any(word in lowered for word in words):
-                return kind
-        return MachineKind.UNKNOWN
 
 
 def _int_or_none(value: float | None) -> int | None:

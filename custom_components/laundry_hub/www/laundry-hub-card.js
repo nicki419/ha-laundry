@@ -110,6 +110,11 @@ const CARD_CSS = `
   .booking-text { font-size: 0.85rem; color: var(--primary-text-color); }
   .booking-sub { font-size: 0.75rem; color: var(--secondary-text-color); }
   .empty { color: var(--secondary-text-color); font-size: 0.85rem; }
+  .group-title { font-size: 0.78rem; font-weight: 500; letter-spacing: 0.02em;
+    text-transform: uppercase; color: var(--secondary-text-color); margin: 14px 0 8px; }
+  .group-title:first-child { margin-top: 0; }
+  .group-count { color: var(--secondary-text-color); opacity: 0.75; }
+  .note { font-size: 0.85rem; color: var(--secondary-text-color); margin: 4px 0 10px; }
   .all-row { display: flex; justify-content: flex-end; margin-top: 10px; }
   .all-link {
     display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
@@ -260,6 +265,12 @@ class LaundryHubCard extends HTMLElement {
         // A provider that cannot book (capabilities.booking=False) must not offer
         // the button at all; a greyed-out Book on every tile reads as a broken card.
         bookingAvailable: attrs.booking_available !== false,
+        // A run is "mine" when the provider says the machine is booked/started by
+        // this account. `booked_by_me` is the contract's field; `mine` is accepted
+        // for providers that expose a dedicated flag.
+        mine: attrs.booked_by_me === true || attrs.mine === true,
+        programText: attrs.program || undefined,
+        temperature: Number.isFinite(attrs.temperature) ? attrs.temperature : undefined,
         alerts: machineAlerts,
       });
     }
@@ -451,6 +462,12 @@ class LaundryHubCard extends HTMLElement {
       `<span class="chip"><ha-icon icon="mdi:washing-machine"></ha-icon>${free} free / ${all.length}</span>`
     );
     if (runningOnly) {
+      const mineRunning = all.filter((m) => m.state === "running" && m.mine).length;
+      if (mineRunning) {
+        chips.push(
+          `<span class="chip"><ha-icon icon="mdi:account-check"></ha-icon>${mineRunning} of yours running</span>`
+        );
+      }
       chips.push(
         `<span class="chip"><ha-icon icon="mdi:play-circle-outline"></ha-icon>${running} running now</span>`
       );
@@ -478,7 +495,7 @@ class LaundryHubCard extends HTMLElement {
       ? "Nothing is running right now — tap All machines to see the whole room."
       : "No machines reported for this laundry room.";
     const machinesHtml = machines.length
-      ? `<div class="grid">${machines.map((m) => this._renderMachine(venue, m)).join("")}</div>`
+      ? (runningOnly ? this._renderRunningSections(venue, machines, all) : this._renderKindSections(venue, machines))
       : `<div class="empty">${emptyMessage}</div>`;
     let allLink = "";
     if (this._config.running_only) {
@@ -504,6 +521,45 @@ class LaundryHubCard extends HTMLElement {
       ${booking}
       ${allLink}
     `;
+  }
+
+  /** Washers, dryers and anything else as separate blocks. */
+  _renderKindSections(venue, machines) {
+    const order = ["washer", "dryer"];
+    const groups = new Map();
+    for (const machine of machines) {
+      const key = order.includes(machine.kind) ? machine.kind : "other";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(machine);
+    }
+    const label = { washer: "Washers", dryer: "Dryers", other: "Other machines" };
+    const blocks = [];
+    for (const key of [...order, "other"]) {
+      const group = groups.get(key);
+      if (!group || !group.length) continue;
+      blocks.push(`<div class="group-title">${label[key]} <span class="group-count">${group.length}</span></div>
+        <div class="grid">${group.map((m) => this._renderMachine(venue, m)).join("")}</div>`);
+    }
+    return blocks.join("");
+  }
+
+  /**
+   * In "running now" mode the account's own runs come first and everything else
+   * running in the room is listed separately, so a neighbour's wash is never
+   * mistaken for yours.
+   */
+  _renderRunningSections(venue, machines, all) {
+    // Only the account's own runs belong in the running summary; a neighbour's
+    // wash is visible behind "All machines", not on the home screen.
+    const mine = machines.filter((m) => m.mine);
+    const runningTotal = all.filter((m) => m.state === "running").length;
+    if (mine.length) {
+      return `<div class="group-title">Your runs <span class="group-count">${mine.length}</span></div>
+        <div class="grid">${mine.map((m) => this._renderMachine(venue, m)).join("")}</div>`;
+    }
+    return `<div class="note">None of your runs are active right now${
+      runningTotal ? ` — ${runningTotal} machine${runningTotal === 1 ? " is" : "s are"} running in the room` : ""
+    }.</div>`;
   }
 
   _renderRoomAlerts(venue) {
@@ -533,7 +589,12 @@ class LaundryHubCard extends HTMLElement {
           <span>${STATE_LABEL[machine.state] || machine.state}</span>
         </div>
         ${countdown ? `<div class="countdown" data-until="${machine.availableAt}">${countdown}</div>` : ""}
-        ${machine.program ? `<div class="meta">${this._escape(String(machine.program))}</div>` : ""}
+        ${machine.programText
+          ? `<div class="meta">${this._escape(String(machine.programText))}</div>`
+          : machine.program
+            ? `<div class="meta">${this._escape(String(machine.program))}</div>`
+            : ""}
+        ${machine.temperature ? `<div class="meta">${this._escape(String(machine.temperature))} °C</div>` : ""}
         ${
           (machine.alerts || []).length
             ? `<div class="machine-alerts">${machine.alerts

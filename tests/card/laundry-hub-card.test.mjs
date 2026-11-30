@@ -377,12 +377,19 @@ const withAlerts = [
   ],
 ];
 
-test("running_only shows just the running machines with an expand button", () => {
-  const { card } = renderCard(MULTI_VENUE_STATES, { running_only: true });
+const MY_RUNS_STATES = MULTI_VENUE_STATES.map(([entityId, state]) => [
+  entityId,
+  state.attributes && state.attributes.machine_id === "vask_2"
+    ? { ...state, attributes: { ...state.attributes, booked_by_me: true } }
+    : state,
+]);
+
+test("running_only shows just my running machines with an expand button", () => {
+  const { card } = renderCard(MY_RUNS_STATES, { running_only: true });
   const html = card.shadowRoot.innerHTML;
   const ids = machineIds(html);
 
-  assert.deepEqual(ids.sort(), ["tumbler_1", "vask_2"], `running tiles: ${ids}`);
+  assert.deepEqual(ids.sort(), ["vask_2"], `my running tiles: ${ids}`);
   assert.ok(html.includes("2 running now"), "chip should count running machines");
   assert.ok(html.includes("3 free / 8"), "free count still describes the whole room");
   assert.ok(html.includes("data-toggle-all"), "summary expands in place");
@@ -390,8 +397,8 @@ test("running_only shows just the running machines with an expand button", () =>
 });
 
 test("the expand button reveals every machine without leaving the card", () => {
-  const { card } = renderCard(MULTI_VENUE_STATES, { running_only: true });
-  assert.equal(machineIds(card.shadowRoot.innerHTML).length, 2);
+  const { card } = renderCard(MY_RUNS_STATES, { running_only: true });
+  assert.equal(machineIds(card.shadowRoot.innerHTML).length, 1);
 
   card.shadowRoot.querySelector("button[data-toggle-all]").fire("click");
 
@@ -401,7 +408,7 @@ test("the expand button reveals every machine without leaving the card", () => {
   assert.ok(expanded.includes("8 machines"), "chip switches to the room total");
 
   card.shadowRoot.querySelector("button[data-toggle-all]").fire("click");
-  assert.equal(machineIds(card.shadowRoot.innerHTML).length, 2, "collapses again");
+  assert.equal(machineIds(card.shadowRoot.innerHTML).length, 1, "collapses again");
 });
 
 test("Book is hidden entirely when the provider cannot book", () => {
@@ -430,6 +437,66 @@ test("Book stays available when the provider can book", () => {
   card.setConfig({ type: "custom:laundry-hub-card" });
   card.hass = hass;
   assert.ok(card.shadowRoot.innerHTML.includes("data-book"));
+});
+
+test("washers and dryers are listed as separate groups", () => {
+  const { card } = renderCard(MULTI_VENUE_STATES);
+  const html = card.shadowRoot.innerHTML;
+  const washerHeading = html.indexOf("Washers");
+  const dryerHeading = html.indexOf("Dryers");
+  assert.ok(washerHeading > -1, "a Washers heading exists");
+  assert.ok(dryerHeading > -1, "a Dryers heading exists");
+  assert.ok(washerHeading < dryerHeading, "washers come before dryers");
+
+  const washersBlock = html.slice(washerHeading, dryerHeading);
+  const dryersBlock = html.slice(dryerHeading);
+  assert.ok(washersBlock.includes("Vask 1"), "washer tiles sit under Washers");
+  assert.ok(!washersBlock.includes("Tumbler 1"), "a dryer is not in the washers block");
+  assert.ok(dryersBlock.includes("Tumbler 1"), "dryer tiles sit under Dryers");
+});
+
+test("the running summary shows only my runs", () => {
+  const states = [
+    venueSensor("room", "Laundry room", "Mock account", 2),
+    machineSensor("room", "Laundry room", "mine", "Washer 1", "running", {
+      attributes: { booked_by_me: true },
+    }),
+    machineSensor("room", "Laundry room", "theirs", "Washer 2", "running", {
+      attributes: { booked_by_me: false },
+    }),
+  ];
+  const { card } = renderCard(states, { running_only: true });
+  const html = card.shadowRoot.innerHTML;
+  assert.ok(html.includes('data-machine-id="mine"'), "my run is shown");
+  assert.ok(!html.includes('data-machine-id="theirs"'), "someone else's run is not");
+  assert.ok(html.includes("Your runs"));
+});
+
+test("with nothing of mine running the card says so and still counts the room", () => {
+  const states = [
+    venueSensor("room", "Laundry room", "Mock account", 1),
+    machineSensor("room", "Laundry room", "theirs", "Washer 2", "running", {
+      attributes: { booked_by_me: false },
+    }),
+  ];
+  const { card } = renderCard(states, { running_only: true });
+  const html = card.shadowRoot.innerHTML;
+  assert.ok(html.includes("None of your runs are active"), html.slice(0, 400));
+  assert.ok(html.includes("1 machine is running in the room"));
+  assert.ok(!html.includes('data-machine-id="theirs"'));
+});
+
+test("a running machine shows its programme and temperature", () => {
+  const states = [
+    venueSensor("room", "Laundry room", "Mock account", 1),
+    machineSensor("room", "Laundry room", "m1", "Washer 1", "running", {
+      attributes: { program: "Kulørt", temperature: 60, booked_by_me: true },
+    }),
+  ];
+  const { card } = renderCard(states);
+  const html = card.shadowRoot.innerHTML;
+  assert.ok(html.includes("Kulørt"), "programme is on the tile");
+  assert.ok(html.includes("60 °C"), "temperature is on the tile");
 });
 
 test("the All machines link navigates to the configured view", () => {
