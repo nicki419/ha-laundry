@@ -8,9 +8,8 @@ from pathlib import Path
 
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
-from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN, VERSION
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,12 +38,6 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
         await hass.http.async_register_static_paths(
             [StaticPathConfig(f"/{DOMAIN}", str(www_dir), cache_headers=False)]
         )
-
-        try:
-            integration = await async_get_integration(hass, DOMAIN)
-            version = str(integration.version or VERSION)
-        except Exception:
-            version = VERSION
 
         from homeassistant.components.frontend import add_extra_js_url
 
