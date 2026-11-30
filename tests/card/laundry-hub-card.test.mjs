@@ -390,7 +390,8 @@ test("running_only shows just my running machines with an expand button", () => 
   const ids = machineIds(html);
 
   assert.deepEqual(ids.sort(), ["vask_2"], `my running tiles: ${ids}`);
-  assert.ok(html.includes("2 running now"), "chip should count running machines");
+  assert.ok(html.includes("1 of yours running"), "chip counts my runs");
+  assert.ok(!html.includes("running now"), "other people's runs are not advertised");
   assert.ok(html.includes("3 free / 8"), "free count still describes the whole room");
   assert.ok(html.includes("data-toggle-all"), "summary expands in place");
   assert.ok(html.includes("All machines"), "button should say what it does");
@@ -497,6 +498,39 @@ test("a running machine shows its programme and temperature", () => {
   const html = card.shadowRoot.innerHTML;
   assert.ok(html.includes("Kulørt"), "programme is on the tile");
   assert.ok(html.includes("60 °C"), "temperature is on the tile");
+});
+
+test("clicking a machine shows its programme, schedule and history", () => {
+  const states = [
+    venueSensor("room", "Laundry room", "Mock account", 1),
+    machineSensor("room", "Laundry room", "m1", "Vaskemaskine 2", "running", {
+      attributes: {
+        program: "Kulørt",
+        temperature: 60,
+        booked_by_me: true,
+        slots: [
+          { start: "2026-12-05T08:00:00+00:00", end: "2026-12-05T10:00:00+00:00", taken: false },
+          { start: "2026-12-05T10:00:00+00:00", end: "2026-12-05T12:00:00+00:00", taken: true },
+        ],
+        history: [{ at: "2026-11-29T17:54:00+00:00", kind: "finished", label: "Vaskemaskine 2 finished" }],
+      },
+    }),
+  ];
+  const { card } = renderCard(states);
+  assert.ok(!card.shadowRoot.innerHTML.includes('class="detail"'), "closed by default");
+
+  card._toggleDetail("room:m1");
+  const html = card.shadowRoot.innerHTML;
+  assert.ok(html.includes('class="detail"'), "the panel opens");
+  assert.ok(html.includes("Kulørt"), "programme is in the panel");
+  assert.ok(html.includes("60 °C"), "temperature is in the panel");
+  assert.ok(html.includes("Booked or free"), "schedule heading");
+  assert.ok(html.includes("Booked") && html.includes("Free"), "slot states");
+  assert.ok(html.includes("Your runs"), "history heading");
+  assert.ok(html.includes("Vaskemaskine 2 finished"), "history entry");
+
+  card._toggleDetail("room:m1");
+  assert.ok(!card.shadowRoot.innerHTML.includes('class="detail"'), "clicking again closes it");
 });
 
 test("the All machines link navigates to the configured view", () => {

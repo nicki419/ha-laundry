@@ -80,6 +80,8 @@ def kombine_session(**overrides):
             "User/Home3": load_json("kombine/home3.json"),
             "Location/Live5": load_json("kombine/live5.json"),
             "User/Bookings5": load_json("kombine/bookings5.json"),
+            "User/Messages1": load_json("kombine/messages1.json"),
+            "Location/Calendar4": load_json("kombine/calendar4.json"),
         }
     )
     session.responses.update(overrides)

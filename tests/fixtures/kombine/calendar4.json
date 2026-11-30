@@ -1,0 +1,121 @@
+{
+  "Date": "2026-12-05T00:00:00.000",
+  "Today": 0,
+  "Scale": 50,
+  "Days": [
+    {
+      "Date": "2026-12-05T00:00:00.000",
+      "DayName": "I dag",
+      "Day": 5,
+      "Month": "december"
+    },
+    {
+      "Date": "2026-12-06T00:00:00.000",
+      "DayName": "I morgen",
+      "Day": 6,
+      "Month": "december"
+    }
+  ],
+  "Calendars": [
+    {
+      "CalendarId": 1,
+      "Text": "Testvej 1, Vaskemaskine 2 - 3",
+      "Start": 420,
+      "Duration": 870,
+      "Individual": true,
+      "Remaning": 2,
+      "Disabled": false,
+      "Units": [
+        {
+          "UnitId": 2,
+          "Text": "Vaskemaskine 2"
+        },
+        {
+          "UnitId": 3,
+          "Text": "Vaskemaskine 3"
+        }
+      ],
+      "Days": [
+        {
+          "Turns": [
+            {
+              "Duration": 120,
+              "Crop": 0,
+              "Type": 3,
+              "Pct": 0,
+              "Green": 222
+            },
+            {
+              "Duration": 120,
+              "Crop": 0,
+              "Type": 6,
+              "Pct": 0,
+              "Green": 222,
+              "Occupied": [
+                0,
+                0
+              ],
+              "Session": "tok"
+            },
+            {
+              "Duration": 120,
+              "Crop": 0,
+              "Type": 6,
+              "Pct": 0,
+              "Green": 222,
+              "Occupied": [
+                8,
+                0
+              ],
+              "Session": "tok"
+            },
+            {
+              "Duration": 120,
+              "Crop": 0,
+              "Type": 6,
+              "Pct": 0,
+              "Green": 222,
+              "Occupied": [
+                8,
+                8
+              ],
+              "Session": "tok"
+            }
+          ]
+        },
+        {
+          "Turns": [
+            {
+              "Duration": 120,
+              "Crop": 0,
+              "Type": 6,
+              "Pct": 0,
+              "Green": 222,
+              "Occupied": [
+                0,
+                8
+              ],
+              "Session": "tok"
+            },
+            {
+              "Duration": 120,
+              "Crop": 0,
+              "Type": 6,
+              "Pct": 0,
+              "Green": 222,
+              "Occupied": [
+                0,
+                0
+              ],
+              "Session": "tok"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Tick": "1007"
+}

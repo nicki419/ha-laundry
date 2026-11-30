@@ -307,3 +307,60 @@ def test_my_run_needs_a_reservation_that_covers_now() -> None:
 def test_programme_capability_is_advertised() -> None:
     """The sensor platform only creates programme sensors when this is True."""
     assert _provider().capabilities.machine_programs is True
+
+
+# -- history and schedule ----------------------------------------------
+async def test_finished_runs_become_history() -> None:
+    """User/Messages1 is the account's own run history, per machine."""
+    provider = _provider()
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+
+    machines = {m.name: m for m in snapshot.machines}
+    assert machines["Vaskemaskine 1"].extra.get("history") in (None, []), (
+        "a machine this account never used has no history"
+    )
+
+    # The fixture notifies about "Vaskemaskine 2" and "Tørretumbler 3 & 4".
+    entries = machines["Vaskemaskine 2"].extra.get("history") or []
+    assert entries, "the notification about Vaskemaskine 2 must land on it"
+    assert entries[0]["kind"] == "finished"
+    assert entries[0]["at"].startswith("2026-11-29T17:54"), "18:54 local is 17:54 UTC"
+
+
+def test_notification_titles_parse_danish_dates() -> None:
+    """The vendor writes "i går, 29.  november kl. 18:54" in local time."""
+    from zoneinfo import ZoneInfo
+
+    from custom_components.laundry_hub.providers.kombine_flex import _parse_danish_stamp
+
+    tz = ZoneInfo("Europe/Copenhagen")
+    parsed = _parse_danish_stamp("i går, 29.  november kl. 18:54", tz)
+    assert parsed is not None and parsed.tzinfo is not None
+    assert (parsed.year, parsed.month, parsed.day) == (2026, 11, 29)
+    assert (parsed.hour, parsed.minute) == (17, 54), "18:54 CET is 17:54 UTC"
+    assert _parse_danish_stamp("no time here", tz) is None
+
+
+async def test_calendar_slots_say_booked_or_free() -> None:
+    """Location/Calendar4 turns give the booked/free schedule per machine."""
+    provider = _provider()
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+
+    washers = {m.name: m for m in snapshot.machines}
+    slots = washers["Vaskemaskine 2"].extra.get("slots") or []
+    assert slots, "bookable washers get their schedule"
+    # Opening is 07:00 local, turns are two hours; the first open turn is 09:00.
+    assert slots[0]["start"] == "2026-12-05T08:00:00+00:00", "09:00 CET is 08:00 UTC"
+    assert slots[0]["taken"] is False
+    assert slots[1]["taken"] is True, "second turn is booked for washer 2"
+
+    # Washer 2's third turn (11:00 CET) is booked too, so its taken flags read
+    # false, true, true — the schedule is per unit, not per calendar.
+    assert [slot["taken"] for slot in slots[:3]] == [False, True, True]
+
+    dryers = {m.name: m for m in snapshot.machines if m.kind is MachineKind.DRYER}
+    assert all(not (m.extra.get("slots") or []) for m in dryers.values()), (
+        "dryers have no booking calendar, so no schedule is invented"
+    )

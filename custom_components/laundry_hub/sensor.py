@@ -103,6 +103,10 @@ class LaundryMachineSensorEntity(MachineEntity, SensorEntity):
             "raw_status": machine.raw_status if machine else None,
             "booked_by_me": machine.booked_by_me if machine else None,
             "booking_available": bool(self.coordinator.capabilities.get("booking")),
+            # Everything the card needs for the machine detail panel: when this
+            # machine was last used by this account and when it is booked/free.
+            "history": list((machine.extra.get("history") if machine else None) or [])[:8],
+            "slots": list((machine.extra.get("slots") if machine else None) or [])[:12],
             "available_at": machine.available_at.isoformat()
             if machine and machine.available_at
             else None,

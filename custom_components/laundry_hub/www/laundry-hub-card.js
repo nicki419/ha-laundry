@@ -114,6 +114,16 @@ const CARD_CSS = `
     text-transform: uppercase; color: var(--secondary-text-color); margin: 14px 0 8px; }
   .group-title:first-child { margin-top: 0; }
   .group-count { color: var(--secondary-text-color); opacity: 0.75; }
+  .machine { cursor: pointer; }
+  .machine.open { grid-column: 1 / -1; }
+  .detail { margin-top: 8px; border-top: 1px solid var(--divider-color); padding-top: 6px; }
+  .detail-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em;
+    color: var(--secondary-text-color); margin: 8px 0 2px; }
+  .detail-row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.8rem;
+    color: var(--secondary-text-color); padding: 1px 0; }
+  .detail-row b { color: var(--primary-text-color); font-weight: 500; }
+  .detail-row b.taken { color: var(--warning-color, #ff9800); }
+  .detail-row b.free { color: var(--success-color, #43a047); }
   .note { font-size: 0.85rem; color: var(--secondary-text-color); margin: 4px 0 10px; }
   .all-row { display: flex; justify-content: flex-end; margin-top: 10px; }
   .all-link {
@@ -150,6 +160,7 @@ class LaundryHubCard extends HTMLElement {
     this._timer = undefined;
     this._selectedVenueId = undefined;
     this._expanded = false;
+    this._detail = null;
   }
 
   static getStubConfig(hass) {
@@ -270,6 +281,8 @@ class LaundryHubCard extends HTMLElement {
         // for providers that expose a dedicated flag.
         mine: attrs.booked_by_me === true || attrs.mine === true,
         programText: attrs.program || undefined,
+        history: Array.isArray(attrs.history) ? attrs.history : [],
+        slots: Array.isArray(attrs.slots) ? attrs.slots : [],
         temperature: Number.isFinite(attrs.temperature) ? attrs.temperature : undefined,
         alerts: machineAlerts,
       });
@@ -462,15 +475,14 @@ class LaundryHubCard extends HTMLElement {
       `<span class="chip"><ha-icon icon="mdi:washing-machine"></ha-icon>${free} free / ${all.length}</span>`
     );
     if (runningOnly) {
+      // Only this account's runs are counted here; other people's machines are
+      // mentioned in the note, never as "running now" on your home screen.
       const mineRunning = all.filter((m) => m.state === "running" && m.mine).length;
       if (mineRunning) {
         chips.push(
           `<span class="chip"><ha-icon icon="mdi:account-check"></ha-icon>${mineRunning} of yours running</span>`
         );
       }
-      chips.push(
-        `<span class="chip"><ha-icon icon="mdi:play-circle-outline"></ha-icon>${running} running now</span>`
-      );
     } else if (Boolean(this._config.running_only)) {
       chips.push(
         `<span class="chip"><ha-icon icon="mdi:view-grid-outline"></ha-icon>${all.length} machines</span>`
@@ -581,7 +593,7 @@ class LaundryHubCard extends HTMLElement {
     const colour = this._stateColour(machine.state);
     const countdown = this._countdown(machine.availableAt);
     return `
-      <div class="machine" data-machine-id="${this._escape(machine.id)}" data-venue-id="${this._escape(venue.id)}" style="--machine-color:${colour}">
+      <div class="machine${this._detail === `${venue.id}:${machine.id}` ? " open" : ""}" data-machine-id="${this._escape(machine.id)}" data-venue-id="${this._escape(venue.id)}" data-detail="${this._escape(`${venue.id}:${machine.id}`)}" style="--machine-color:${colour}">
         <div class="machine-name">${this._escape(machine.name)}</div>
         <div class="machine-kind">${this._escape(machine.kind.replace(/_/g, " "))}</div>
         <div class="machine-state">
@@ -605,12 +617,53 @@ class LaundryHubCard extends HTMLElement {
                 .join("")}</div>`
             : ""
         }
+        ${this._detail === `${venue.id}:${machine.id}` ? this._renderMachineDetail(machine) : ""}
         ${machine.bookingAvailable ? `<div class="actions">
           <button class="action" data-book="${this._escape(machine.id)}" data-venue="${this._escape(venue.id)}"
             data-entry="${this._escape(venue.entryId || "")}"
             ${machine.bookable && machine.state === "available" ? "" : "disabled"}>Book</button>
         </div>` : ""}
       </div>`;
+  }
+
+  /** The panel shown when a machine tile is clicked. */
+  _renderMachineDetail(machine) {
+    const now = [];
+    if (machine.programText) now.push(`<div class="detail-row"><span>Programme</span><b>${this._escape(String(machine.programText))}</b></div>`);
+    if (machine.temperature) now.push(`<div class="detail-row"><span>Temperature</span><b>${this._escape(String(machine.temperature))} °C</b></div>`);
+    const countdown = this._countdown(machine.availableAt);
+    if (countdown) now.push(`<div class="detail-row"><span>${machine.state === "running" ? "Free in" : "Since"}</span><b data-until="${machine.availableAt}">${countdown}</b></div>`);
+    if (machine.rawStatus) now.push(`<div class="detail-row"><span>Reported as</span><b>${this._escape(machine.rawStatus)}</b></div>`);
+
+    const slots = machine.slots
+      .slice(0, 6)
+      .map((slot) => {
+        const start = this._formatSlot(slot.start);
+        return `<div class="detail-row"><span>${this._escape(start)}</span><b class="${slot.taken ? "taken" : "free"}">${slot.taken ? "Booked" : "Free"}</b></div>`;
+      })
+      .join("");
+
+    const history = machine.history
+      .slice(0, 4)
+      .map((event) => `<div class="detail-row"><span>${this._escape(this._formatSlot(event.at))}</span><b>${this._escape(event.label || "finished")}</b></div>`)
+      .join("");
+
+    return `<div class="detail">
+      ${now.join("") || '<div class="detail-row"><span>No further detail reported</span><b></b></div>'}
+      ${slots ? `<div class="detail-title">Booked or free</div>${slots}` : ""}
+      ${history ? `<div class="detail-title">Your runs</div>${history}` : ""}
+    </div>`;
+  }
+
+  _formatSlot(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    const today = new Date();
+    const sameDay = date.toDateString() === today.toDateString();
+    const day = sameDay ? "Today" : date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    return `${day} ${time}`;
   }
 
   _stateColour(state) {
@@ -643,6 +696,12 @@ class LaundryHubCard extends HTMLElement {
     this.shadowRoot.querySelectorAll("button[data-cancel]").forEach((button) => {
       button.addEventListener("click", () => this._cancel(button));
     });
+    this.shadowRoot.querySelectorAll("[data-detail]").forEach((tile) => {
+      tile.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
+        this._toggleDetail(tile.getAttribute("data-detail"));
+      });
+    });
     const showAll = this.shadowRoot.querySelector("button[data-show-all]");
     if (showAll) {
       showAll.addEventListener("click", () => this._showAllMachines());
@@ -651,6 +710,13 @@ class LaundryHubCard extends HTMLElement {
     if (toggle) {
       toggle.addEventListener("click", () => this._toggleAllMachines());
     }
+  }
+
+  /** Open or close one machine's detail panel. */
+  _toggleDetail(key) {
+    this._detail = this._detail === key ? null : key;
+    this._signature = null;
+    this._render();
   }
 
   /** Expand the summary into the full room, or collapse it again. */

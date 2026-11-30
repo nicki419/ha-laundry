@@ -42,6 +42,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 from urllib.parse import quote, urlencode, urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..provider.base import (
     Account,
@@ -221,6 +222,14 @@ class KombineFlexProvider(LaundryProvider):
             "default": "da",
         },
         {
+            "key": "timezone",
+            "type": "text",
+            "required": False,
+            "label": "Time zone",
+            "default": "Europe/Copenhagen",
+            "help": "The laundry's local time; the vendor reports times without one.",
+        },
+        {
             "key": "domain",
             "type": "text",
             "required": False,
@@ -247,6 +256,10 @@ class KombineFlexProvider(LaundryProvider):
         self._password = str(config.get("password", "") or "")
         self._language = str(config.get("language") or "da")
         self._domain = str(config.get("domain") or "e-vaskeri.dk").strip()
+        try:
+            self._tz = ZoneInfo(str(config.get("timezone") or "Europe/Copenhagen"))
+        except ZoneInfoNotFoundError:
+            self._tz = ZoneInfo("UTC")
         self._app = str(config.get("app") or DEFAULT_APP)
         self._session_id = str(config.get("session") or "").strip()
         # Empty by default: the live service rejects a placeholder device id with
@@ -397,10 +410,17 @@ class KombineFlexProvider(LaundryProvider):
         home = await self._get("User/Home3")
         live = await self._get("Location/Live5")
         bookings = await self._get("User/Bookings5")
+        messages = await self._get("User/Messages1")
+        calendar = await self._get("Location/Calendar4")
 
         account = self._parse_account_summary(home)
         venues, machines = self._parse_live_board(live)
         rules = self._parse_booking_rules(bookings, venues, machines)
+        machines = _with_history(
+            machines,
+            self._parse_messages(messages),
+            self._parse_calendar_slots(calendar),
+        )
         machines = _mark_my_runs(machines, ())
 
         if not venues:
@@ -509,6 +529,99 @@ class KombineFlexProvider(LaundryProvider):
         svg = str(unit.get("SVG") or "")
         token = svg.rsplit("/", 1)[-1].strip()
         return token or slugify(name)
+
+    def _parse_messages(self, messages: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """Return finished-run events per machine from ``User/Messages1``.
+
+        Each section is one notification: the title is when it was sent and the
+        row says which machine finished ("🏁 Vaskemaskine 3, Ryttervænget 28 er
+        færdig"). Those are the account's own runs — the vendor only notifies you
+        about your machines — so this is a genuine usage history.
+        """
+        events: dict[str, list[dict[str, Any]]] = {}
+        pattern = re.compile(r"\b(Vaskemaskine|Tørretumbler|Tumbler|Mangel)\s*([\d&\s]+)")
+        for section in coerce_iterable(messages.get("Sections")):
+            if not isinstance(section, Mapping):
+                continue
+            when = _parse_danish_stamp(str(section.get("Title") or ""), self._tz)
+            if when is None:
+                continue
+            for row in coerce_iterable(section.get("Rows")):
+                if not isinstance(row, Mapping):
+                    continue
+                text = " ".join(
+                    str(cell) for cell in (row.get("Columns2") or {}).get("Cells") or []
+                )
+                match = pattern.search(text)
+                if not match:
+                    continue
+                for name in _machine_names(match.group(1), match.group(2)):
+                    events.setdefault(name, []).append(
+                        {"at": when.isoformat(), "kind": "finished", "label": f"{name} finished"}
+                    )
+        for entries in events.values():
+            entries.sort(key=lambda item: item["at"], reverse=True)
+        return events
+
+    def _parse_calendar_slots(self, calendar: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """Return booked/free slots per machine from ``Location/Calendar4``.
+
+        Each calendar covers one machine group: ``Units`` gives the machine order
+        and every day's ``Turns`` carry an ``Occupied`` list in that same order —
+        a non-zero value means that unit is taken for that 120-minute turn.
+        """
+        slots: dict[str, list[dict[str, Any]]] = {}
+        # Each day's turns carry no date of their own; the top-level Days list
+        # supplies the date for the same index in every calendar.
+        day_dates = [
+            self._parse_time(day.get("Date"))
+            for day in coerce_iterable(calendar.get("Days"))
+            if isinstance(day, Mapping)
+        ]
+        for entry in coerce_iterable(calendar.get("Calendars")):
+            if not isinstance(entry, Mapping):
+                continue
+            units = [str(unit.get("Text") or "") for unit in coerce_iterable(entry.get("Units"))]
+            start_minute = _int_or_none(entry.get("Start")) or 0
+            for day_index, day in enumerate(coerce_iterable(entry.get("Days"))):
+                if not isinstance(day, Mapping):
+                    continue
+                day_start = day_dates[day_index] if day_index < len(day_dates) else None
+                if day_start is None:
+                    continue
+                offset = timedelta(0)
+                for turn in coerce_iterable(day.get("Turns")):
+                    if not isinstance(turn, Mapping):
+                        continue
+                    turn_length = _int_or_none(turn.get("Duration")) or 120
+                    # The vendor's Date/Start/Now are all in the laundry's local
+                    # time; it never sends an offset, so apply the configured zone.
+                    local_midnight = day_start.astimezone(self._tz).replace(
+                        hour=0, minute=0, second=0, microsecond=0
+                    )
+                    slot_start = as_utc(local_midnight + timedelta(minutes=start_minute) + offset)
+                    offset += timedelta(minutes=turn_length)
+                    if slot_start is None:
+                        continue
+                    # 3 = closed outside opening hours, 4 = the closing turn. The
+                    # open ones carry Occupied per unit: 0 free, anything else taken.
+                    if turn.get("Type") in (3, 4):
+                        continue
+                    occupied = turn.get("Occupied") or []
+                    for position, unit_name in enumerate(units):
+                        if position >= len(occupied):
+                            continue
+                        taken = bool(occupied[position])
+                        slots.setdefault(unit_name, []).append(
+                            {
+                                "start": slot_start.isoformat(),
+                                "end": (slot_start + timedelta(minutes=turn_length)).isoformat(),
+                                "taken": taken,
+                            }
+                        )
+        for entries in slots.values():
+            entries.sort(key=lambda item: item["start"])
+        return slots
 
     def _parse_booking_rules(
         self,
@@ -726,6 +839,86 @@ class KombineFlexProvider(LaundryProvider):
             if any(word in lowered for word in words):
                 return kind
         return MachineKind.UNKNOWN
+
+
+_MONTHS: dict[str, int] = {
+    "januar": 1,
+    "februar": 2,
+    "marts": 3,
+    "april": 4,
+    "maj": 5,
+    "juni": 6,
+    "juli": 7,
+    "august": 8,
+    "september": 9,
+    "oktober": 10,
+    "november": 11,
+    "december": 12,
+}
+
+
+def _parse_danish_stamp(text: str, tz: ZoneInfo | None = None) -> datetime | None:
+    """Parse a notification title such as "i går, 29.  november kl. 18:54"."""
+    if not text:
+        return None
+    day_match = re.search(r"(\d{1,2})\.\s*([a-zæøå]+)", text, flags=re.IGNORECASE)
+    time_match = re.search(r"kl\.?\s*(\d{1,2}):(\d{2})", text)
+    if not time_match:
+        return None
+    hour, minute = int(time_match.group(1)), int(time_match.group(2))
+    zone = tz or UTC
+    now = datetime.now(zone)
+    if day_match:
+        day = int(day_match.group(1))
+        month = _MONTHS.get(day_match.group(2).lower())
+        if month is None:
+            return None
+        year = now.year if month <= now.month else now.year - 1
+        try:
+            return as_utc(datetime(year, month, day, hour, minute, tzinfo=zone))
+        except ValueError:
+            return None
+    if "i går" in text.lower():
+        yesterday = now - timedelta(days=1)
+        return as_utc(yesterday.replace(hour=hour, minute=minute, second=0, microsecond=0))
+    return None
+
+
+def _machine_names(kind: str, numbers: str) -> list[str]:
+    """Expand "Vaskemaskine 2 & 3" into the individual machine names."""
+    found: list[str] = []
+    parts = re.split(r"[&,]", numbers)
+    if len(parts) > 1:
+        for part in parts:
+            number = re.search(r"\d+", part)
+            if number:
+                found.append(f"{kind} {number.group(0)}")
+        return found
+    number = re.search(r"\d+", numbers)
+    return [f"{kind} {number.group(0)}"] if number else []
+
+
+def _with_history(
+    machines: Sequence[Machine],
+    events: Mapping[str, list[dict[str, Any]]],
+    slots: Mapping[str, list[dict[str, Any]]],
+) -> list[Machine]:
+    """Attach the run history and the booked/free schedule to each machine."""
+    now = datetime.now(UTC)
+    enriched: list[Machine] = []
+    for machine in machines:
+        upcoming = [
+            slot
+            for slot in slots.get(machine.name, [])
+            if datetime.fromisoformat(slot["end"]) >= now
+        ][:12]
+        extra = dict(machine.extra)
+        if events.get(machine.name):
+            extra["history"] = events[machine.name][:8]
+        if upcoming:
+            extra["slots"] = upcoming
+        enriched.append(replace(machine, extra=extra) if extra != machine.extra else machine)
+    return enriched
 
 
 def _mark_my_runs(
