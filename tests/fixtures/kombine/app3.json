@@ -1,0 +1,15 @@
+{
+  "Functions": [
+    "Location.Live5",
+    "User.Home3",
+    "User.Login4",
+    "User.Bookings5",
+    "System.App3",
+    "System.Localization3"
+  ],
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Session": "anon-session-1",
+  "Tick": "1000"
+}

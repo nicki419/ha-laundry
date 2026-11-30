@@ -1,0 +1,50 @@
+{
+  "Version": 1,
+  "User": {
+    "Text": "Testvej 1",
+    "Number": "00-00-0000-000",
+    "Language": "da",
+    "Tabs": [
+      {
+        "Text": "Hjem",
+        "TabId": 1
+      }
+    ]
+  },
+  "Sections": [
+    {
+      "Name": "Saldo",
+      "Title": "Saldo",
+      "Collapsed": false,
+      "Rows": [
+        {
+          "Columns2": {
+            "Type": 4,
+            "Cells": [
+              "Nuværende saldo:",
+              "-12,00 kr."
+            ]
+          }
+        },
+        {
+          "Columns2": {
+            "Type": 4,
+            "Cells": [
+              "Sidste periode:",
+              "-76,00 kr."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "Name": "Open42",
+      "Title": "Åbningstider i vaskeriet",
+      "Rows": []
+    }
+  ],
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Tick": "1004"
+}

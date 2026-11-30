@@ -113,6 +113,44 @@ class Reservation:
         return self.end <= (now or datetime.now(UTC))
 
 
+class ReservationScope(StrEnum):
+    """How a provider meters reservation quotas.
+
+    They genuinely differ: e-vaskeri gives a quota *per machine category*
+    ("Vaskemaskine 2 - 6" and "Vaskemaskine 7" each allow two active bookings),
+    while other laundries have one quota for the whole room or account. The
+    contract carries the scope so the UI never guesses.
+    """
+
+    CATEGORY = "category"
+    VENUE = "venue"
+    ACCOUNT = "account"
+
+
+@dataclass(frozen=True, slots=True)
+class ReservationRule:
+    """One reservation quota, as the provider reports it.
+
+    ``remaining`` is what the vendor actually said ("Du har 2 reservationer
+    tilbage"); ``limit`` is only set when the provider states a maximum.
+    """
+
+    id: str
+    venue_id: str
+    label: str
+    scope: ReservationScope = ReservationScope.CATEGORY
+    remaining: int | None = None
+    limit: int | None = None
+    enabled: bool = True
+    machine_ids: tuple[str, ...] = ()
+    extra: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def exhausted(self) -> bool:
+        """Return True when the quota leaves no room for another booking."""
+        return self.remaining is not None and self.remaining <= 0
+
+
 @dataclass(frozen=True, slots=True)
 class Account:
     """The logged-in user as the provider sees them."""
@@ -141,6 +179,7 @@ class Snapshot:
     venues: tuple[Venue, ...] = ()
     machines: tuple[Machine, ...] = ()
     reservations: tuple[Reservation, ...] = ()
+    reservation_rules: tuple[ReservationRule, ...] = ()
     server_time: datetime | None = None
 
     def machines_for(self, venue_id: str) -> tuple[Machine, ...]:
@@ -151,6 +190,10 @@ class Snapshot:
         """Return the reservations belonging to one venue, soonest first."""
         found = [r for r in self.reservations if r.venue_id == venue_id]
         return tuple(sorted(found, key=lambda r: r.start))
+
+    def reservation_rules_for(self, venue_id: str) -> tuple[ReservationRule, ...]:
+        """Return the reservation quotas that apply to one venue."""
+        return tuple(rule for rule in self.reservation_rules if rule.venue_id == venue_id)
 
     def machine(self, machine_id: str) -> Machine | None:
         """Return one machine by id, if it is still known."""
@@ -357,24 +400,31 @@ def parse_decimal(value: Any, *, decimal_separator: str = ".") -> Decimal | None
         return value
     if isinstance(value, (int, float)):
         return Decimal(str(value))
-    text = str(value).strip().replace("\u00a0", "").replace(" ", "")
+    # Currency words, symbols and stray punctuation vary wildly ("-12,00 kr.",
+    # "1 234,50", "EUR 1.234,50"), so keep only what can be part of a number and
+    # then decide which separator is the decimal one by position.
+    text = re.sub(r"[^0-9,.\-\u2212]", "", str(value)).strip("-.,")
     if not text:
         return None
-    for token in ("kr", "DKK", "SEK", "NOK", "EUR", "€", ":-"):
-        text = text.replace(token, "")
-    text = text.strip()
+    negative = "\u2212" in str(value) or str(value).strip().startswith("-")
+    if "-" in text[1:]:
+        text = text.replace("-", "")
+    text = text.replace("-", "").replace("\u2212", "")
     if "," in text and "." in text:
-        text = (
-            text.replace(".", "").replace(",", ".")
-            if text.rfind(",") > text.rfind(".")
-            else text.replace(",", "")
-        )
-    elif decimal_separator == "," or ("," in text):
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
         text = text.replace(",", ".")
+    text = text.rstrip(".,-")
+    if not text:
+        return None
     try:
-        return Decimal(text)
+        amount = Decimal(text)
     except Exception:
         return None
+    return -amount if negative and amount > 0 else amount
 
 
 def coerce_iterable(value: Any) -> Iterable[Any]:

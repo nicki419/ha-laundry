@@ -1,4 +1,10 @@
-"""Tests for the Kombine Flex provider (Nortec e-vaskeri)."""
+"""Tests for the Kombine Flex provider (Nortec e-vaskeri), v5 API.
+
+The flow and payload shapes here come from a real e-vaskeri account: the service
+enables the *v5* API, whose login is a three-step handshake and whose responses
+are UI descriptions (sections → rows → units/cells) rather than domain objects.
+Fixtures are the recorded responses with the venue and account texts replaced.
+"""
 
 from __future__ import annotations
 
@@ -6,14 +12,14 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from support import FakeSession, load_json
+from support import FakeSession, kombine_session, load_json
 
 from custom_components.laundry_hub.provider import (
     LaundryAuthError,
     LaundryCapabilityError,
-    LaundryConnectionError,
     MachineKind,
     MachineState,
+    ReservationScope,
 )
 from custom_components.laundry_hub.providers.kombine_flex import (
     DEFAULT_BASE_URL,
@@ -21,147 +27,127 @@ from custom_components.laundry_hub.providers.kombine_flex import (
 )
 
 CONFIG = {
-    "base_url": "https://back-nortec.datpro2.dk",
-    "username": "nick",
+    "base_url": DEFAULT_BASE_URL,
+    "username": "nick@example.invalid",
     "password": "secret",
-    "language": "da-DK",
+    "language": "da",
+    "domain": "e-vaskeri.dk",
 }
 
 
-def _session() -> FakeSession:
-    return FakeSession(
-        responses={
-            "User/Login3": load_json("kombine/login.json"),
-            "Location/Live4": load_json("kombine/live4.json"),
-            "User/Bookings3": load_json("kombine/bookings3.json"),
-        }
-    )
-
-
 def _provider(**overrides) -> KombineFlexProvider:
-    return KombineFlexProvider({**CONFIG, **overrides}, session=_session())
+    return KombineFlexProvider({**CONFIG, **overrides}, session=kombine_session())
+
+
+def _operations(session: FakeSession) -> list[str]:
+    return [call["url"].split("?")[0].rstrip("/").rsplit("/", 1)[-1] for call in session.calls]
 
 
 # -- URL construction ----------------------------------------------------
-def test_url_shape_matches_vendor_bundle() -> None:
-    """Requests look exactly like the ones the shipped web bundle builds."""
-    provider = _provider()
-    url = provider.build_url("User/Login3", session="abc", username="nick", password="p w")
-    assert url.startswith(f"{DEFAULT_BASE_URL}/User/Login3/?App=TUK&session=abc&")
-    assert "username=nick" in url
+def test_url_shape_matches_the_live_bundle() -> None:
+    """Requests look like the web app's: App, session, domain, tick, &.json."""
+    url = _provider().build_url("User/Login4", session="abc", username="u", password="p w")
+    assert url.startswith(f"{DEFAULT_BASE_URL}/User/Login4/?App=TUK&session=abc&")
+    assert "domain=e-vaskeri.dk" in url
+    assert "username=u" in url
     assert "password=p+w" in url
-    assert "&native=0" in url
     assert url.endswith("&.json")
 
 
-def test_url_includes_tick_cache_buster() -> None:
-    """``tick`` is a millisecond timestamp, as the web app sends."""
-    provider = _provider()
-    url = provider.build_url("Location/Live4", session="abc")
-    tick = int(url.split("tick=")[1].split("&")[0])
-    assert tick > 1_700_000_000_000
+def test_domain_is_sent_once_and_overridable() -> None:
+    """A white-label tenant can pass its own domain; it is not duplicated."""
+    provider = _provider(domain="other-tenant.dk")
+    url = provider.build_url("Location/Live5", session="abc")
+    assert url.count("domain=") == 1
+    assert "domain=other-tenant.dk" in url
 
 
-def test_custom_base_url_is_normalised() -> None:
-    """A tenant-specific API host is accepted with or without a scheme."""
-    provider = _provider(base_url="back-other.datpro2.dk/")
-    assert provider.base_url == "https://back-other.datpro2.dk"
-
-
-# -- login ---------------------------------------------------------------
-async def test_login_stores_session() -> None:
-    """Login3 returns the session id used by every later call."""
-    session = _session()
+# -- login --------------------------------------------------------------
+async def test_login_follows_the_three_step_handshake() -> None:
+    """App3 -> Localization3 -> Login4, each carrying the previous session."""
+    session = kombine_session()
     provider = KombineFlexProvider(CONFIG, session=session)
     await provider.async_connect()
-    assert provider.session_id == "sess-123"
-    assert session.calls[0]["method"] == "GET"
-    assert "/User/Login3/" in session.calls[0]["url"]
-    assert "password=secret" in session.calls[0]["url"]
+
+    assert _operations(session) == ["App3", "Localization3", "Login4"]
+    assert provider.session_id == "user-session-1"
+
+    app_call, loc_call, login_call = session.calls
+    assert "session=&" in app_call["url"], "App3 is anonymous"
+    assert "session=anon-session-1" in loc_call["url"], "Localization3 reuses the app session"
+    assert "session=anon-session-2" in login_call["url"], "Login4 uses the bound session"
+    assert "password=secret" in login_call["url"]
+    assert "domain=e-vaskeri.dk" in login_call["url"]
 
 
-async def test_supplied_session_skips_login() -> None:
-    """A pasted session id is validated cheaply instead of logging in."""
-    session = _session()
-    provider = KombineFlexProvider({**CONFIG, "session": "sess-123"}, session=session)
-    await provider.async_connect()
-    assert [call["url"].split("/?")[0].rsplit("/", 1)[-1] for call in session.calls] == [
-        "Bookings3"
-    ]
+async def test_login_rejection_is_an_auth_error() -> None:
+    """A Return code in the 2xx range means bad credentials, not a retry."""
+    session = kombine_session(
+        **{"User/Login4": {"Return": 244, "Session": "", "ServerId": 1, "ReturnTime": 0}}
+    )
+    provider = KombineFlexProvider(CONFIG, session=session)
+    with pytest.raises(LaundryAuthError):
+        await provider.async_connect()
 
 
-async def test_missing_credentials_rejected() -> None:
-    """No credentials means no request."""
-    session = _session()
-    provider = KombineFlexProvider({**CONFIG, "username": "", "password": ""}, session=session)
+async def test_missing_credentials_fail_before_any_request() -> None:
+    """No username/password means no traffic at all."""
+    session = kombine_session()
+    provider = KombineFlexProvider({**CONFIG, "password": ""}, session=session)
     with pytest.raises(LaundryAuthError):
         await provider.async_connect()
     assert session.calls == []
 
 
-async def test_expired_session_raises_auth_error() -> None:
-    """Return 207 is a session expiry, not a generic failure."""
-    session = FakeSession(
-        responses={
-            "User/Login3": load_json("kombine/session_expired.json"),
-            "Location/Live4": load_json("kombine/live4.json"),
-            "User/Bookings3": load_json("kombine/bookings3.json"),
-        }
-    )
-    provider = KombineFlexProvider(CONFIG, session=session)
-    with pytest.raises(LaundryAuthError):
-        await provider.async_connect()
+async def test_supplied_session_skips_login() -> None:
+    """A pasted session id is validated with a cheap call instead of a login."""
+    session = kombine_session()
+    provider = KombineFlexProvider({**CONFIG, "session": "user-session-1"}, session=session)
+    await provider.async_connect()
+    assert _operations(session) == ["Home3"]
 
 
-async def test_http_failure_is_connection_error() -> None:
-    """Thanks to the envelope check, an HTML error page is not parsed as JSON."""
-    session = _session()
-    provider = KombineFlexProvider({**CONFIG, "session": "sess-123"}, session=session)
-    session.status = 503
-    with pytest.raises(LaundryConnectionError):
-        await provider.async_connect()
-
-
-# -- snapshot ------------------------------------------------------------
-async def test_snapshot_normalises_everything() -> None:
-    """Machines, states, venue, balance and bookings all come out normalised."""
+# -- snapshot -----------------------------------------------------------
+async def test_snapshot_reads_the_board_and_the_balance() -> None:
+    """Live5 units and the Home3 "Saldo" section become machines and a balance."""
     provider = _provider()
     await provider.async_connect()
     snapshot = await provider.async_fetch_snapshot()
 
-    assert [venue.id for venue in snapshot.venues] == ["nordre_alle_12"]
-    assert snapshot.venues[0].address == "Nordre Alle 12, 2100 København"
+    assert [venue.id for venue in snapshot.venues] == ["testvej_1"]
+    assert snapshot.venues[0].name == "Testvej 1"
+    assert snapshot.venues[0].extra["location_id"] == 42
 
-    states = {machine.name: machine.state for machine in snapshot.machines}
-    assert states == {
-        "Vask 1": MachineState.RUNNING,
-        "Vask 2": MachineState.AVAILABLE,
-        "Tørretumbler 1": MachineState.AVAILABLE,
-        "Tørretumbler 2": MachineState.FINISHED,
-        "Mangel 1": MachineState.OUT_OF_ORDER,
+    machines = {machine.name: machine for machine in snapshot.machines}
+    assert set(machines) == {
+        "Vaskemaskine 1",
+        "Vaskemaskine 2",
+        "Tørretumbler 3",
+        "Tørretumbler 4",
+        "Mangel 5",
     }
-    vask1 = next(m for m in snapshot.machines if m.name == "Vask 1")
-    assert vask1.kind is MachineKind.WASHER
-    assert vask1.program == "Kogevask 60"
-    assert vask1.temperature == 60
-    assert vask1.available_at == datetime(2026, 11, 30, 10, 30, tzinfo=UTC)
-    assert next(m for m in snapshot.machines if m.name == "Tørretumbler 1").remaining == timedelta(
-        minutes=12, seconds=30
-    )
-    assert next(m for m in snapshot.machines if m.name == "Mangel 1").kind is MachineKind.IRONER
 
-    assert snapshot.account.balance == Decimal("125.50")
+    free = machines["Vaskemaskine 1"]
+    assert free.state is MachineState.AVAILABLE
+    assert free.kind is MachineKind.WASHER
+    assert free.id == "tok-wash-1", "the id comes from the unit's SVG token"
+
+    busy = machines["Vaskemaskine 2"]
+    assert busy.state is MachineState.RUNNING
+    assert busy.remaining == timedelta(minutes=36)
+    assert busy.raw_status == "Optaget"
+    assert busy.available_at is not None and busy.available_at > datetime.now(UTC)
+
+    dryer = machines["Tørretumbler 3"]
+    assert dryer.kind is MachineKind.DRYER
+    assert dryer.remaining == timedelta(hours=1, minutes=5)
+
+    assert machines["Mangel 5"].state is MachineState.OFFLINE
+    assert machines["Mangel 5"].kind is MachineKind.IRONER
+
+    assert snapshot.account.balance == Decimal("-12.00")
     assert snapshot.account.currency == "DKK"
-
-    reservations = snapshot.reservations_for("nordre_alle_12")
-    assert [r.id for r in reservations] == ["b-1", "b-2"]
-    first, second = reservations
-    assert first.machine_name == "Vask 2"
-    assert first.start == datetime(2026, 11, 30, 18, 0, tzinfo=UTC)
-    assert first.can_cancel is True
-    # Second booking uses separate date + time fields.
-    assert second.start == datetime(2026, 12, 2, 7, 0, tzinfo=UTC)
-    assert second.can_cancel is False
+    assert snapshot.account.name == "Testvej 1"
 
 
 async def test_snapshot_before_login_is_refused() -> None:
@@ -172,44 +158,93 @@ async def test_snapshot_before_login_is_refused() -> None:
 
 
 async def test_booking_is_declared_unsupported() -> None:
-    """Booking is not mapped for this vendor yet and says so."""
+    """The calendar booking flow is not exercised yet and says so."""
     provider = _provider()
     await provider.async_connect()
     assert provider.capabilities.booking is False
     with pytest.raises(LaundryCapabilityError):
-        await provider.async_book("vask_2")
+        await provider.async_book("tok-wash-1")
+
+
+async def test_reservation_quotas_are_per_category() -> None:
+    """Bookings5 lists one quota per machine category, not one per account."""
+    provider = _provider()
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+
+    rules = snapshot.reservation_rules_for("testvej_1")
+    assert [rule.label for rule in rules] == ["Vaskemaskine 2 - 6", "Vaskemaskine 7"]
+
+    range_rule, single_rule = rules
+    assert range_rule.scope is ReservationScope.CATEGORY
+    assert range_rule.remaining == 2, "the row says how many are left"
+    assert range_rule.limit is None, "no maximum is stated, so none is invented"
+    assert range_rule.exhausted is False
+    assert set(range_rule.machine_ids) == {"tok-wash-2"}, "washers 2-6, not the dryers"
+
+    assert single_rule.remaining == 0
+    assert single_rule.exhausted is True
+    assert single_rule.machine_ids == (), "no machine called 7 in the fixture"
+
+
+async def test_reservation_quotas_belong_to_the_right_venue() -> None:
+    """A rule for another location must not leak into this venue."""
+    provider = _provider()
+    await provider.async_connect()
+    snapshot = await provider.async_fetch_snapshot()
+    assert snapshot.reservation_rules_for("some_other_venue") == ()
+
+
+def test_category_labels_cover_machines_by_number() -> None:
+    """Ranges and single numbers select machines by their number, not by text."""
+    from custom_components.laundry_hub.providers.kombine_flex import _label_covers
+
+    assert _label_covers("Vaskemaskine 2 - 6", "Vaskemaskine 5")
+    assert not _label_covers("Vaskemaskine 2 - 6", "Vaskemaskine 7")
+    assert _label_covers("Vaskemaskine 7", "Vaskemaskine 7")
+    assert not _label_covers("Vaskemaskine 7", "Tørretumbler 7")
 
 
 # -- parsing helpers -----------------------------------------------------
 @pytest.mark.parametrize(
-    ("value", "expected"),
+    ("raw", "remaining", "expected"),
     [
-        (1764490500, datetime.fromtimestamp(1764490500, UTC)),
-        (1764490500000, datetime.fromtimestamp(1764490500, UTC)),
-        ("2026-11-30T09:35:00", datetime(2026, 11, 30, 9, 35, tzinfo=UTC)),
-        ("2026-11-30T09:35:00Z", datetime(2026, 11, 30, 9, 35, tzinfo=UTC)),
-        ("30-11-2026 09:35", datetime(2026, 11, 30, 9, 35, tzinfo=UTC)),
-        ("", None),
-        (None, None),
+        ("Fri", None, MachineState.AVAILABLE),
+        ("Optaget", timedelta(minutes=36), MachineState.RUNNING),
+        ("Ledig", None, MachineState.AVAILABLE),
+        ("Ude af drift", None, MachineState.OFFLINE),
+        ("I stykker", None, MachineState.OUT_OF_ORDER),
+        ("Something new", timedelta(minutes=5), MachineState.RUNNING),
+        ("Something new", None, MachineState.UNKNOWN),
     ],
 )
-def test_parse_time_variants(value, expected) -> None:
-    """Vendor timestamps appear in several encodings."""
-    assert _provider()._parse_time(value) == expected
+def test_state_mapping(raw: str, remaining: timedelta | None, expected: MachineState) -> None:
+    """Danish status words map directly; unknown words fall back to the timer."""
+    assert KombineFlexProvider._map_state(raw, remaining) is expected
 
 
 @pytest.mark.parametrize(
-    ("raw", "ready", "started", "expected"),
+    ("text", "expected"),
     [
-        ("Free", None, None, MachineState.AVAILABLE),
-        ("Running", None, None, MachineState.RUNNING),
-        ("in_use", None, None, MachineState.RUNNING),
-        ("Finished", None, None, MachineState.FINISHED),
-        ("OutOfOrder", None, None, MachineState.OUT_OF_ORDER),
-        ("SomethingElse", datetime(2030, 1, 1, tzinfo=UTC), None, MachineState.RUNNING),
-        ("SomethingElse", datetime(2020, 1, 1, tzinfo=UTC), None, MachineState.FINISHED),
+        ("Resttid 36 minutter", timedelta(minutes=36)),
+        ("Resttid 1 time 5 minutter", timedelta(hours=1, minutes=5)),
+        ("Resttid 2 timer", timedelta(hours=2)),
+        ("Remaining 12 minutes", timedelta(minutes=12)),
+        ("12:30", timedelta(minutes=12, seconds=30)),
+        ("", None),
+        ("ingen tid", None),
     ],
 )
-def test_state_mapping(raw, ready, started, expected) -> None:
-    """Unknown vendor words fall back to the timestamps."""
-    assert KombineFlexProvider._map_state(raw, ready, started) is expected
+def test_remaining_parsing(text: str, expected: timedelta | None) -> None:
+    """The vendor phrases remaining time in Danish and English."""
+    assert KombineFlexProvider._parse_remaining(text) == expected
+
+
+def test_balance_parsing_handles_danish_decimals_and_negative_values() -> None:
+    """The live payload says "-12,00 kr." and must not become 1200."""
+    provider = _provider()
+    home = load_json("kombine/home3.json")
+    home["Sections"][0]["Rows"][0]["Columns2"]["Cells"] = ["Nuværende saldo:", "-1.234,50 kr."]
+    account = provider._parse_account_summary(home)
+    assert account.balance == Decimal("-1234.50")
+    assert account.currency == "DKK"

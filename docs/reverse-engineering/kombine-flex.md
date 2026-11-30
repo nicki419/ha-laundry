@@ -200,6 +200,60 @@ Deliberately **not** implemented, because the native code does not contain it:
 
 Until then this provider is read-only by design, not by accident.
 
+## Confirmed against a live account (v5 API)
+
+The live tenant `e-vaskeri.dk` runs the **v5** API. Everything below was captured
+from a real account on 2026-11-30; the fixture files in
+`tests/fixtures/kombine/` are these responses with the venue and account text
+replaced.
+
+### Login is a three-step handshake
+
+`User/Login3` answers `Return 224` for this tenant even with a correct password —
+the endpoint is not enabled for the app, and a bogus password answers the same
+way, which is how the endpoint itself was ruled out. The working chain is:
+
+1. `System/App3` (no session) → anonymous session + the 67-entry `Functions` list;
+2. `System/Localization3?domain=<tenant>` → same anonymous session, now bound to
+   the tenant; the returned `Session` **replaces** the previous one;
+3. `User/Login4?domain=<tenant>&username=…&password=…&language=da&guid=` → user
+   session (`Return 100`).
+
+Sending a placeholder `guid` (`00000000-…`) makes step 3 answer `Return 207`
+(session expired), so the provider sends no `guid` at all unless it holds a real
+device registration.
+
+### Payloads are UI descriptions, not domain objects
+
+Every data endpoint returns `Sections → Rows → Units` (or `Cells`) — the same tree
+the web client renders. Names worth knowing:
+
+| Endpoint | Shape |
+| --- | --- |
+| `Location/Live5` | one `Section` per room: `Name` `LiveL<locationId>`, `Title` = address; each `Row.Units[]` has `Text` (machine name), `Status` (`Fri`, `Optaget`, …), optional `Process` (`Resttid 36 minutter`) and `SVG` (`unit5/<token>`) |
+| `User/Home3` | `User.Text` = account name; `Sections[]` include `Saldo` whose rows are `Columns2.Cells = [label, value]` (`"Nuværende saldo:"`, `"-12,00 kr."`), plus opening hours and the activation code |
+| `User/Bookings5` | per room `Book109`: one `BookNew` row per **machine category** with `Top` (e.g. `Vaskemaskine 2 - 6`), `Foot` (`Du har 2 reservationer tilbage`), `CalendarId`, `LocationId`, `From`/`To` and `Enabled` |
+
+The `SVG` token is the machine's stable id; the number in `Text` is what the
+category labels refer to.
+
+### Reservation quotas are per category
+
+`BookNew.Foot` states how many reservations are left **for that category**, so a
+laundry can allow two bookings in `Vaskemaskine 2 - 6` and two more in
+`Vaskemaskine 7`. The contract carries this as `ReservationRule` with a
+`ReservationScope` (`category` here); providers whose laundry has one limit for
+the whole room or account set `venue` or `account` instead. `limit` stays `None`
+unless the vendor states a maximum — the payload only gives what is *left*.
+
+### Still unconfirmed
+
+The booking write itself. `BookNew` only describes the entry point; the calendar
+(`Location/Calendar4|5`) and the commit call have not been exercised, so
+`capabilities.booking` stays `False`. When it is implemented: a test reservation
+must be cancelled again, and the quota must be re-read afterwards because the
+categories are metered separately.
+
 ## Notes on the acquisition
 
 - The Play listing is 52.3 MB; APKPure served the XAPK with the arm64 split.

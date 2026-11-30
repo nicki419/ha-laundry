@@ -1,0 +1,12 @@
+{
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Session": "user-session-1",
+  "Tick": "1002",
+  "Users": [
+    {
+      "Text": "Testvej 1"
+    }
+  ]
+}

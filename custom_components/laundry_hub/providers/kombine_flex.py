@@ -39,7 +39,6 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any, ClassVar
 from urllib.parse import quote, urlencode, urlparse
 
@@ -56,6 +55,8 @@ from ..provider.base import (
     MachineState,
     ProviderCapabilities,
     Reservation,
+    ReservationRule,
+    ReservationScope,
     Snapshot,
     Venue,
     as_utc,
@@ -105,6 +106,7 @@ _REMAINING_KEYS = ("Remaining", "RemainingTime", "MinutesLeft", "TimeLeft", "Sec
 
 _STATE_WORDS: dict[str, MachineState] = {
     "free": MachineState.AVAILABLE,
+    "fri": MachineState.AVAILABLE,
     "ledig": MachineState.AVAILABLE,
     "available": MachineState.AVAILABLE,
     "ready": MachineState.AVAILABLE,
@@ -130,6 +132,8 @@ _STATE_WORDS: dict[str, MachineState] = {
     "outoforder": MachineState.OUT_OF_ORDER,
     "out_of_order": MachineState.OUT_OF_ORDER,
     "offline": MachineState.OFFLINE,
+    "ude af drift": MachineState.OFFLINE,
+    "i stykker": MachineState.OUT_OF_ORDER,
     "closed": MachineState.OFFLINE,
 }
 
@@ -179,9 +183,11 @@ class KombineFlexProvider(LaundryProvider):
     capabilities: ClassVar[ProviderCapabilities] = ProviderCapabilities(
         live_status=True,
         balance=True,
+        # Booking is a calendar flow (Location/Calendar4|5 -> reservation) that has
+        # not been exercised yet; the category list is read but nothing is booked.
         booking=False,
         cancellation=False,
-        reservations_included_in_snapshot=True,
+        reservations_included_in_snapshot=False,
         statement=True,
     )
     config_fields: ClassVar[Sequence[Mapping[str, Any]]] = (
@@ -207,7 +213,15 @@ class KombineFlexProvider(LaundryProvider):
             "type": "text",
             "required": False,
             "label": "Language",
-            "default": "da-DK",
+            "default": "da",
+        },
+        {
+            "key": "domain",
+            "type": "text",
+            "required": False,
+            "label": "Tenant domain",
+            "default": "e-vaskeri.dk",
+            "help": "The web domain of the laundry service; the API binds a session to it.",
         },
     )
 
@@ -226,10 +240,13 @@ class KombineFlexProvider(LaundryProvider):
         self._base_url = base
         self._username = str(config.get("username", "") or "").strip()
         self._password = str(config.get("password", "") or "")
-        self._language = str(config.get("language") or "da-DK")
+        self._language = str(config.get("language") or "da")
+        self._domain = str(config.get("domain") or "e-vaskeri.dk").strip()
         self._app = str(config.get("app") or DEFAULT_APP)
         self._session_id = str(config.get("session") or "").strip()
-        self._device_id = str(config.get("guid") or "00000000-0000-0000-0000-000000000000")
+        # Empty by default: the live service rejects a placeholder device id with
+        # Return 207 on login, so only send one when it is a real registration.
+        self._device_id = str(config.get("guid") or "").strip()
         self._server_name: str | None = None
         self._last_payload: dict[str, Any] = {}
 
@@ -251,6 +268,8 @@ class KombineFlexProvider(LaundryProvider):
             ("App", self._app),
             ("session", session if session is not None else self._session_id),
         ]
+        if self._domain and "domain" not in params:
+            params = {**params, "domain": self._domain}
         for key, value in params.items():
             if value is None:
                 continue
@@ -313,48 +332,80 @@ class KombineFlexProvider(LaundryProvider):
 
     # -- lifecycle --------------------------------------------------------
     async def async_connect(self) -> None:
-        """Log in (or validate a supplied session) and load the account."""
+        """Log in (or validate a supplied session) and load the account.
+
+        The live service wants three steps, in this order:
+
+        1. ``System/App3`` issues an anonymous session and the function list;
+        2. ``System/Localization3`` with the tenant ``domain`` binds that session
+           to the tenant (the session id changes);
+        3. ``User/Login4`` with ``domain``, the credentials and the bound session
+           returns the user session.
+
+        Calling ``User/Login3`` (the older API) on a v5 tenant answers
+        ``Return 224`` even for a bogus username, which is how this was found: the
+        endpoint is simply not enabled for the app.
+        """
         if self._session_id:
-            await self._get("User/Bookings3")
+            await self._get("User/Home3")
             return
         if not self._username or not self._password:
             raise LaundryAuthError("Username and password are required")
+
+        app = await self._get("System/App3", session="")
+        anonymous = str(app.get("Session") or "")
+        if not anonymous:
+            raise LaundryConnectionError("The server issued no anonymous session")
+
+        localized = await self._get(
+            "System/Localization3", session=anonymous, domain=self._domain
+        )
+        anonymous = str(localized.get("Session") or anonymous)
+        if localized.get("AppName"):
+            self._server_name = str(localized["AppName"])
+
         payload = await self._get(
-            "User/Login3",
-            session="",
+            "User/Login4",
+            session=anonymous,
             username=self._username,
             password=self._password,
             language=self._language,
             guid=self._device_id,
+            domain=self._domain,
         )
         session = payload.get("Session") or payload.get("session")
         if not session:
             raise LaundryAuthError("Login succeeded but no session id was returned")
         self._session_id = str(session)
-        _LOGGER.debug("Logged in to %s as %s", self._base_url, self._username)
+        _LOGGER.debug(
+            "Logged in to %s (%s) as %s", self._base_url, self._domain, self._username
+        )
 
     async def async_fetch_snapshot(self) -> Snapshot:
-        """Read the live board, bookings and balance."""
+        """Read the user overview and the live board.
+
+        ``User/Home3`` carries the account and the balance (a "Saldo" section
+        whose rows are label/value pairs), ``Location/Live5`` the rooms and their
+        machines. The payloads are UI descriptions — sections, rows, cells — so
+        the parsers below walk the tree by section name rather than by a schema.
+        """
         if not self._session_id:
             raise LaundryAuthError("Not logged in")
         now = datetime.now(UTC)
-        live = await self._get("Location/Live4")
-        bookings = await self._get("User/Bookings3")
 
-        venues = self._parse_venues(live)
-        machines: list[Machine] = []
-        for venue in venues:
-            machines.extend(self._parse_machines(live, venue))
-        account = self._parse_account(bookings, live)
-        reservations: list[Reservation] = []
-        for venue in venues:
-            reservations.extend(self._parse_reservations(bookings, venue))
+        home = await self._get("User/Home3")
+        live = await self._get("Location/Live5")
+        bookings = await self._get("User/Bookings5")
+
+        account = self._parse_account_summary(home)
+        venues, machines = self._parse_live_board(live)
+        rules = self._parse_booking_rules(bookings, venues, machines)
 
         if not venues:
             venues = [
                 Venue(
-                    id=self._slug(self._server_name or self._username or "laundry"),
-                    name=self._server_name or self._username or "Laundry",
+                    id=slugify(self._server_name or "laundry"),
+                    name=self._server_name or "Laundry",
                     provider_id=self.provider_id,
                 )
             ]
@@ -365,170 +416,319 @@ class KombineFlexProvider(LaundryProvider):
             account=account,
             venues=tuple(venues),
             machines=tuple(machines),
-            reservations=tuple(reservations),
-            server_time=as_utc(
-                datetime.fromtimestamp(payload_time, UTC)
-                if (payload_time := _extract_number(live.get("ReturnTime")))
-                else None
-            ),
+            reservations=(),
+            reservation_rules=tuple(rules),
+            server_time=None,
         )
 
-    # -- payload decoding -------------------------------------------------
+    # -- payload decoding (v5 "UI description" payloads) --------------------
     @staticmethod
-    def _slug(value: str) -> str:
-        """Return a Home-Assistant-safe id fragment."""
-        return slugify(value)
+    def _section(nodes: Any, name: str) -> Mapping[str, Any] | None:
+        """Return the first section whose Name or Title matches ``name``."""
+        for section in coerce_iterable(nodes):
+            if not isinstance(section, Mapping):
+                continue
+            label = str(section.get("Name") or section.get("Title") or "")
+            if label.strip().lower() == name.strip().lower():
+                return section
+        return None
 
-    def _parse_venues(self, payload: Mapping[str, Any]) -> list[Venue]:
-        """Return the venues described by a live-board payload."""
-        candidates: Any = (
-            payload.get("Location")
-            or payload.get("location")
-            or payload.get("Locations")
-            or payload.get("locations")
-        )
-        if candidates is None:
-            name = payload.get("LocationName") or payload.get("locationname")
-            if not name:
-                return []
-            candidates = [{"Name": name, "Id": payload.get("LocationId")}]
-        venues: list[Venue] = []
-        seen: dict[str, int] = {}
-        for item in coerce_iterable(candidates):
-            if not isinstance(item, Mapping):
+    @staticmethod
+    def _units(section: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+        """Return every unit of a live-board section."""
+        if not section:
+            return []
+        found: list[Mapping[str, Any]] = []
+        for row in coerce_iterable(section.get("Rows")):
+            if not isinstance(row, Mapping):
                 continue
-            name = str(_first_key(item, _NAME_KEYS) or "Laundry")
-            venue_id = self._slug(name)
-            seen[venue_id] = seen.get(venue_id, 0) + 1
-            if seen[venue_id] > 1:
-                venue_id = f"{venue_id}_{seen[venue_id]}"
-            raw_id = _first_key(item, _ID_KEYS)
-            venues.append(
-                Venue(
-                    id=venue_id,
-                    name=name,
-                    provider_id=self.provider_id,
-                    address=str(item.get("Address") or item.get("address") or "") or None,
-                    bookable=False,
-                    extra={"remote_id": raw_id},
-                )
-            )
-        return venues
-
-    def _parse_machines(self, payload: Mapping[str, Any], venue: Venue) -> list[Machine]:
-        """Walk the live payload for machine-like objects and normalise them."""
-        found: list[Machine] = []
-        seen: dict[str, int] = {}
-        for node in self._walk_dicts(payload):
-            name = _first_key(node, _NAME_KEYS)
-            status = _first_key(node, _STATUS_KEYS)
-            if not name or status is None:
-                continue
-            # Skip containers that merely repeat a location name.
-            if str(name).strip().lower() == venue.name.strip().lower():
-                continue
-            machine_id = self._slug(str(name))
-            seen[machine_id] = seen.get(machine_id, 0) + 1
-            if seen[machine_id] > 1:
-                machine_id = f"{machine_id}_{seen[machine_id]}"
-            ready = self._parse_time(_first_key(node, _TIME_KEYS))
-            started = self._parse_time(_first_key(node, _START_KEYS))
-            remaining = self._parse_remaining(_first_key(node, _REMAINING_KEYS))
-            state = self._map_state(str(status), ready, started)
-            found.append(
-                Machine(
-                    id=machine_id,
-                    name=str(name),
-                    venue_id=venue.id,
-                    kind=self._map_kind(str(name)),
-                    state=state,
-                    started_at=started,
-                    available_at=ready,
-                    remaining=remaining,
-                    program=_first_key(node, ("Program", "ProgramName", "Cycle")),
-                    temperature=_int_or_none(
-                        _extract_number(_first_key(node, ("Temperature", "Temp", "Degrees")))
-                    ),
-                    bookable=False,
-                    raw_status=str(status),
-                    extra={"remote_id": _first_key(node, _ID_KEYS)},
-                )
-            )
+            for unit in coerce_iterable(row.get("Units")):
+                if isinstance(unit, Mapping) and unit.get("Text"):
+                    found.append(unit)
         return found
 
-    @staticmethod
-    def _walk_dicts(node: Any, depth: int = 0) -> list[dict[str, Any]]:
-        """Return every dict inside ``node`` (bounded depth, cycle-safe)."""
-        out: list[dict[str, Any]] = []
-        if depth > 8:
-            return out
-        if isinstance(node, Mapping):
-            out.append(dict(node))
-            for value in node.values():
-                out.extend(KombineFlexProvider._walk_dicts(value, depth + 1))
-        elif isinstance(node, (list, tuple)):
-            for item in node:
-                out.extend(KombineFlexProvider._walk_dicts(item, depth + 1))
-        return out
-
-    def _parse_account(self, payload: Mapping[str, Any], live: Mapping[str, Any]) -> Account:
-        """Return the account summary (name + balance) from any payload."""
-        user = payload.get("User") or payload.get("user") or {}
-        sources = [user, payload, live] if isinstance(user, Mapping) else [payload, live]
-        balance: Decimal | None = None
-        currency: str | None = None
-        name: str | None = None
-        for source in sources:
-            if not isinstance(source, Mapping):
+    def _parse_live_board(self, live: Mapping[str, Any]) -> tuple[list[Venue], list[Machine]]:
+        """Return rooms and machines from a ``Location/Live5`` payload."""
+        venues: list[Venue] = []
+        machines: list[Machine] = []
+        for section in coerce_iterable(live.get("Sections")):
+            if not isinstance(section, Mapping):
                 continue
-            for node in self._walk_dicts(source):
-                if balance is None:
-                    value = _first_key(node, _BALANCE_KEYS)
-                    if value is not None:
-                        balance = parse_decimal(value, decimal_separator=",")
-                        currency = node.get("Currency") or node.get("currency")
-                if name is None:
-                    value = _first_key(node, ("UserName", "FullName", "Name"))
-                    if isinstance(value, str) and value:
-                        name = value
-        return Account(name=name or self._username or None, balance=balance, currency=currency)
-
-    def _parse_reservations(self, payload: Mapping[str, Any], venue: Venue) -> list[Reservation]:
-        """Return bookings found in the bookings payload."""
-        candidates: Any = payload.get("Bookings") or payload.get("bookings") or []
-        reservations: list[Reservation] = []
-        for index, item in enumerate(coerce_iterable(candidates)):
-            if not isinstance(item, Mapping):
-                continue
-            machine_name = _first_key(item, ("Machine", "MachineName", "Name", "UnitName"))
-            start = self._parse_time(
-                _first_key(item, ("Start", "StartTime", "From", "BookingStart"))
-            )
-            end = self._parse_time(_first_key(item, ("End", "EndTime", "To", "BookingEnd")))
-            if start is None or end is None:
-                date_text = _first_key(item, ("Date", "BookingDate", "Day"))
-                start_text = _first_key(item, ("StartTime", "FromTime", "From"))
-                end_text = _first_key(item, ("EndTime", "ToTime", "To"))
-                start = self._combine(date_text, start_text) or start
-                end = self._combine(date_text, end_text) or end
-            if start is None:
-                continue
-            if end is None or end <= start:
-                end = start + timedelta(hours=3)
-            can_cancel = bool(_first_key(item, ("CanDelete", "CanCancel", "Deletable")) or False)
-            reservations.append(
-                Reservation(
-                    id=str(_first_key(item, _ID_KEYS) or f"{venue.id}-{index}"),
-                    venue_id=venue.id,
-                    machine_id=self._slug(str(machine_name)) if machine_name else None,
-                    machine_name=str(machine_name) if machine_name else None,
-                    start=start,
-                    end=end,
-                    can_cancel=can_cancel,
-                    active=start <= datetime.now(UTC) <= end,
+            title = str(section.get("Title") or section.get("Name") or "Laundry")
+            name = str(section.get("Name") or "")
+            location_id = None
+            match = re.search(r"(\d+)\s*$", name) or re.search(r"(\d+)\s*$", title)
+            if match:
+                location_id = int(match.group(1))
+            venues.append(
+                Venue(
+                    id=slugify(title),
+                    name=title,
+                    provider_id=self.provider_id,
+                    bookable=False,
+                    extra={"location_id": location_id, "section": name},
                 )
             )
-        return reservations
+            venue_id = venues[-1].id
+            seen: dict[str, int] = {}
+            for unit in self._units(section):
+                unit_name = str(unit["Text"]).strip()
+                machine_id = self._unit_id(unit, unit_name)
+                seen[machine_id] = seen.get(machine_id, 0) + 1
+                if seen[machine_id] > 1:
+                    machine_id = f"{machine_id}_{seen[machine_id]}"
+                raw_status = str(unit.get("Status") or "")
+                process = str(unit.get("Process") or "")
+                remaining = self._parse_remaining(process) if process else None
+                machines.append(
+                    Machine(
+                        id=machine_id,
+                        name=unit_name,
+                        venue_id=venue_id,
+                        kind=self._map_kind(unit_name),
+                        state=self._map_state(raw_status, remaining),
+                        remaining=remaining,
+                        available_at=(
+                            now_plus(remaining) if remaining and remaining > timedelta(0) else None
+                        ),
+                        bookable=False,
+                        raw_status=raw_status,
+                        extra={"process": process} if process else {},
+                    )
+                )
+        return venues, machines
+
+    @staticmethod
+    def _unit_id(unit: Mapping[str, Any], name: str) -> str:
+        """Return a stable machine id: the token in the unit's SVG path."""
+        svg = str(unit.get("SVG") or "")
+        token = svg.rsplit("/", 1)[-1].strip()
+        return token or slugify(name)
+
+    def _parse_booking_rules(
+        self,
+        bookings: Mapping[str, Any],
+        venues: Sequence[Venue],
+        machines: Sequence[Machine],
+    ) -> list[ReservationRule]:
+        """Return the reservation quotas from a ``User/Bookings5`` payload.
+
+        Each section is one room and each ``BookNew`` row one *category* ("Vaskemaskine
+        2 - 6", "Vaskemaskine 7"). The quota is per category — the row says how many
+        reservations are left for that category — so the rule carries the scope and
+        the machines it covers, which is what lets the UI grey out the right buttons
+        instead of assuming one global limit.
+        """
+        rules: list[ReservationRule] = []
+        by_location = {
+            venue.extra.get("location_id"): venue for venue in venues
+        }
+        for section in coerce_iterable(bookings.get("Sections")):
+            if not isinstance(section, Mapping):
+                continue
+            title = str(section.get("Title") or "")
+            name = str(section.get("Name") or "")
+            match = re.search(r"(\d+)\s*$", name)
+            location_id = int(match.group(1)) if match else None
+            venue = by_location.get(location_id) or next(
+                (v for v in venues if v.name == title), (venues[0] if venues else None)
+            )
+            if venue is None:
+                continue
+            for row in coerce_iterable(section.get("Rows")):
+                if not isinstance(row, Mapping):
+                    continue
+                entry = row.get("BookNew")
+                if not isinstance(entry, Mapping):
+                    continue
+                label = str(entry.get("Top") or entry.get("Text") or "Reservation")
+                foot = str(entry.get("Foot") or "")
+                remaining = _first_int(foot) if "reservation" in foot.lower() else None
+                covered = tuple(
+                    machine.id
+                    for machine in machines
+                    if machine.venue_id == venue.id and _label_covers(label, machine.name)
+                )
+                rules.append(
+                    ReservationRule(
+                        id=f"{venue.id}:{entry.get('CalendarId') or slugify(label)}",
+                        venue_id=venue.id,
+                        label=label,
+                        scope=ReservationScope.CATEGORY,
+                        remaining=remaining,
+                        enabled=bool(entry.get("Enabled", True)),
+                        machine_ids=covered,
+                        extra={
+                            "calendar_id": entry.get("CalendarId"),
+                            "location_id": entry.get("LocationId"),
+                            "window_from": entry.get("From"),
+                            "window_to": entry.get("To"),
+                            "foot": foot,
+                        },
+                    )
+                )
+        return rules
+
+    def _parse_account_summary(self, home: Mapping[str, Any]) -> Account:
+        """Return the account name and balance from a ``User/Home3`` payload."""
+        account = Account(name=self._username or None)
+        user = home.get("User")
+        if isinstance(user, Mapping):
+            screen_name = user.get("Text") or user.get("ScreenName")
+            if screen_name:
+                account = Account(
+                    name=str(screen_name),
+                    balance=account.balance,
+                    currency=account.currency,
+                )
+
+        saldo = self._section(home.get("Sections"), "Saldo")
+        if saldo:
+            for row in coerce_iterable(saldo.get("Rows")):
+                if not isinstance(row, Mapping):
+                    continue
+                cells = self._row_cells(row)
+                if len(cells) < 2:
+                    continue
+                label, value = cells[0].lower(), cells[1]
+                if "saldo" not in label:
+                    continue
+                amount = parse_decimal(value, decimal_separator=",")
+                currency = "DKK" if "kr" in value.lower() else None
+                account = Account(
+                    name=account.name,
+                    balance=amount,
+                    currency=currency,
+                )
+                break
+        return account
+
+    @staticmethod
+    def _row_cells(row: Mapping[str, Any]) -> list[str]:
+        """Return the text cells of a UI row, flattened."""
+        cells = row.get("Cells")
+        if cells is None and isinstance(row.get("Columns2"), Mapping):
+            cells = row["Columns2"].get("Cells")
+        out: list[str] = []
+        for cell in coerce_iterable(cells):
+            text = cell if isinstance(cell, str) else json.dumps(cell)
+            out.append(str(text).strip())
+        return out
+
+    # -- parsing helpers --------------------------------------------------
+    def _parse_time(self, value: Any) -> datetime | None:
+        """Parse a vendor timestamp (ISO, epoch seconds/millis or dotted date)."""
+        if value in (None, "", 0, "0"):
+            return None
+        if isinstance(value, (int, float)):
+            seconds = float(value)
+            if seconds > 1e11:  # milliseconds
+                seconds /= 1000.0
+            return datetime.fromtimestamp(seconds, UTC)
+        text = str(value).strip()
+        if re.fullmatch(r"\d{10,13}", text):
+            return self._parse_time(int(text))
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            for fmt in ("%d-%m-%Y %H:%M", "%Y-%m-%d %H:%M", "%Y%m%d%H%M%S", "%d/%m/%Y %H:%M"):
+                try:
+                    parsed = datetime.strptime(text, fmt)
+                    break
+                except ValueError:
+                    continue
+            else:
+                return None
+        return as_utc(parsed)
+
+    def _combine(self, date_part: Any, time_part: Any) -> datetime | None:
+        """Combine a vendor date and time into one aware datetime."""
+        if not date_part or not time_part:
+            return None
+        text = f"{str(date_part).strip()} {str(time_part).strip()}"
+        for fmt in ("%Y-%m-%d %H:%M", "%d-%m-%Y %H:%M", "%d/%m/%Y %H:%M", "%Y%m%d %H:%M"):
+            try:
+                return as_utc(datetime.strptime(text, fmt))
+            except ValueError:
+                continue
+        return None
+
+    @staticmethod
+    def _parse_remaining(value: Any) -> timedelta | None:
+        """Return a remaining-time delta from Danish/English process text."""
+        if not value:
+            return None
+        text = str(value).lower()
+        hours = re.search(r"(\d+)\s*(?:time|hour)", text)
+        minutes = re.search(r"(\d+)\s*(?:minut|minute|min)", text)
+        if hours or minutes:
+            return timedelta(
+                hours=int(hours.group(1)) if hours else 0,
+                minutes=int(minutes.group(1)) if minutes else 0,
+            )
+        if ":" in text:
+            parts = text.split(":")
+            try:
+                return timedelta(minutes=int(parts[0]), seconds=int(parts[-1]))
+            except ValueError:
+                return None
+        number = _extract_number(text)
+        if number is None:
+            return None
+        return timedelta(seconds=number) if number > 600 else timedelta(minutes=number)
+
+    @staticmethod
+    def _map_state(raw: str, remaining: timedelta | None) -> MachineState:
+        """Normalise a vendor status word (Danish and English)."""
+        key = re.sub(r"[\s_-]+", "", raw.strip().lower())
+        for word, state in _STATE_WORDS.items():
+            if re.sub(r"[\s_-]+", "", word) == key:
+                return state
+        if remaining is not None:
+            return MachineState.RUNNING if remaining > timedelta(0) else MachineState.FINISHED
+        return MachineState.UNKNOWN
+
+    @staticmethod
+    def _map_kind(name: str) -> MachineKind:
+        """Guess the appliance kind from its name."""
+        lowered = name.lower()
+        for words, kind in _KIND_WORDS:
+            if any(word in lowered for word in words):
+                return kind
+        return MachineKind.UNKNOWN
+
+
+def _first_int(text: str) -> int | None:
+    """Return the first integer in ``text`` (e.g. "Du har 2 reservationer tilbage")."""
+    match = re.search(r"-?\d+", text.replace(".", "").replace(",", ""))
+    return int(match.group(0)) if match else None
+
+
+def _label_covers(label: str, machine_name: str) -> bool:
+    """Return True when a category label ("Vaskemaskine 2 - 6") covers a machine.
+
+    The vendor writes either a single number ("Vaskemaskine 7") or a range, and the
+    machine names carry the same number, so compare the numbers rather than the text.
+    """
+    words = [w for w in re.findall(r"[^\W\d_]+", label.lower()) if w not in {"og", "til"}]
+    if words and words[0] not in re.sub(r"\d+", " ", machine_name.lower()):
+        return False  # "Vaskemaskine 2 - 6" never covers a dryer that happens to be 3
+    numbers = [int(n) for n in re.findall(r"\d+", label)]
+    if len(numbers) >= 2:
+        low, high = min(numbers[0], numbers[1]), max(numbers[0], numbers[1])
+        machine_numbers = [int(n) for n in re.findall(r"\d+", machine_name)]
+        return any(low <= n <= high for n in machine_numbers)
+    if numbers:
+        return re.search(rf"\b{numbers[0]}\b", machine_name) is not None
+    return False
+
+
+def now_plus(delta: timedelta) -> datetime:
+    """Return ``now + delta`` in UTC (used for a remaining-time estimate)."""
+    return datetime.now(UTC) + delta
+
 
     # -- operations -------------------------------------------------------
     async def async_book(

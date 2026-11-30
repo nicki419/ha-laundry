@@ -20,7 +20,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import LaundryHubCoordinator
 from .entity import MachineEntity, VenueEntity
-from .provider import MachineState, Venue
+from .provider import MachineState, ReservationRule, Venue
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,6 +98,7 @@ class LaundryMachineSensorEntity(MachineEntity, SensorEntity):
             "venue_id": self.venue.id,
             "venue": self.venue.name,
             "machine_id": self.machine_id,
+            "machine_name": machine.name if machine else None,
             "kind": machine.kind.value if machine else None,
             "raw_status": machine.raw_status if machine else None,
             "booked_by_me": machine.booked_by_me if machine else None,
@@ -210,6 +211,78 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
         }
 
 
+class LaundryReservationQuotaSensor(VenueEntity, SensorEntity):
+    """One reservation quota, as reported by the provider.
+
+    e-vaskeri meters reservations per category ("Vaskemaskine 2 - 6": two left),
+    other laundries meter them for the room or the account. Keeping one entity per
+    rule means the quota is visible and automatable without the integration
+    pretending all providers share a single limit.
+    """
+
+    _attr_icon = "mdi:calendar-clock"
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        coordinator: LaundryHubCoordinator,
+        venue: Venue,
+        rule_id: str,
+    ) -> None:
+        """Bind the sensor to one quota rule."""
+        super().__init__(coordinator, venue)
+        self.rule_id = rule_id
+        self._attr_unique_id = f"{self.entry_id}_{venue.id}_{rule_id}_reservations_left"
+
+    @property
+    def _rule(self) -> ReservationRule | None:
+        """Return the current state of the quota, if it still exists."""
+        return next(
+            (
+                rule
+                for rule in self.coordinator.data.reservation_rules
+                if rule.id == self.rule_id
+            ),
+            None,
+        )
+
+    @property
+    def name(self) -> str:
+        """Return a name that says which category the quota belongs to."""
+        rule = self._rule
+        return f"{rule.label if rule else self.rule_id} reservations left"
+
+    @property
+    def native_value(self) -> int | None:
+        """Return how many reservations are still allowed."""
+        rule = self._rule
+        return rule.remaining if rule else None
+
+    @property
+    def available(self) -> bool:
+        """Return False when the provider stopped reporting the category."""
+        return super().available and self._rule is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the scope, the limit (if stated) and the covered machines."""
+        rule = self._rule
+        if rule is None:
+            return {}
+        return {
+            **self.extra_state_attributes_common,
+            "venue_id": rule.venue_id,
+            "category": rule.label,
+            "scope": rule.scope.value,
+            "limit": rule.limit,
+            "enabled": rule.enabled,
+            "exhausted": rule.exhausted,
+            "machine_ids": list(rule.machine_ids),
+            "calendar_id": rule.extra.get("calendar_id"),
+            "location_id": rule.extra.get("location_id"),
+        }
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -244,4 +317,8 @@ async def async_setup_entry(
                 entities.append(
                     LaundryMachineSensorEntity(coordinator, venue, machine.id, description)
                 )
+        entities.extend(
+            LaundryReservationQuotaSensor(coordinator, venue, rule.id)
+            for rule in snapshot.reservation_rules_for(venue.id)
+        )
     async_add_entities(entities)
