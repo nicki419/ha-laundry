@@ -24,7 +24,7 @@ reference mock entities.
 
 | Section | Contents |
 |---|---|
-| Laundry rooms | Sønderborg: balance, machine board, reservations, and personal history. Odense: balance, read-only bookings, and the VASK availability grid. |
+| Laundry rooms | Sønderborg: balance, machine board, reservations, and personal history. Odense: balance, reservations with cancellation, and the VASK grid with booking. |
 | History | Existing mock history graph for the last 24 hours |
 | Test controls | Existing mock helpers |
 

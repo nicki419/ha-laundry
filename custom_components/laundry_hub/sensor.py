@@ -242,6 +242,7 @@ class LaundryVenueSensorEntity(VenueEntity, SensorEntity):
                 ][:HISTORY_LIMIT],
             }
             if groups := snapshot.availability_for(self.venue.id):
+                history["booking_available"] = self.coordinator.capabilities["booking"]
                 history["groups"] = [
                     {
                         "name": group.name,

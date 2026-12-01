@@ -71,8 +71,9 @@ def _find_runtime(
     *,
     machine_id: str | None = None,
     venue_id: str | None = None,
+    allow_groups: bool = False,
 ):
-    """Return the runtime that owns a machine, or the only loaded runtime."""
+    """Resolve an entry, machine, or uniquely scoped booking group."""
     runtimes = _runtimes(hass)
     if entry_id is not None:
         for entry in hass.config_entries.async_loaded_entries(DOMAIN):
@@ -87,6 +88,19 @@ def _find_runtime(
                 for machine in snapshot.machines
             ):
                 return runtime
+        if allow_groups:
+            matches = [
+                runtime
+                for runtime in runtimes
+                if runtime.provider.capabilities.booking and (snapshot := runtime.coordinator.data)
+                for group in snapshot.availability
+                if group.name.casefold() == machine_id.casefold()
+                and (venue_id is None or group.venue_id == venue_id)
+            ]
+            if len(matches) == 1:
+                return matches[0]
+            if matches:
+                raise HomeAssistantError("Several booking groups match; pass venue_id and entry_id")
         raise HomeAssistantError(f"No loaded Laundry Hub entry knows machine {machine_id}")
     if len(runtimes) == 1:
         return runtimes[0]
@@ -100,15 +114,19 @@ async def async_register_services(hass: HomeAssistant) -> None:
 
     async def _async_book(call: ServiceCall) -> ServiceResponse:
         machine_id = call.data[ATTR_MACHINE_ID]
-        runtime = _find_runtime(hass, call.data.get("entry_id"), machine_id=machine_id)
+        venue_id = call.data.get(ATTR_VENUE_ID)
+        runtime = _find_runtime(
+            hass,
+            call.data.get("entry_id"),
+            machine_id=machine_id,
+            venue_id=venue_id,
+            allow_groups=True,
+        )
         start: datetime | None = call.data.get("start")
         duration = timedelta(minutes=call.data.get("duration", 180))
         try:
             reservation = await runtime.coordinator.async_book(
-                machine_id,
-                venue_id=call.data.get(ATTR_VENUE_ID),
-                start=start,
-                duration=duration,
+                machine_id, venue_id=venue_id, start=start, duration=duration
             )
         except LaundryCapabilityError as err:
             raise HomeAssistantError(str(err)) from err

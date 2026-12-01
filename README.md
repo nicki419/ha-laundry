@@ -8,7 +8,7 @@ The integration itself knows nothing about any particular vendor. It defines an
 object-oriented provider contract (venues, machines, states, reservations,
 balance), builds Home Assistant entities and services from the provider's
 declared capabilities. It ships two providers mapped from Android apps and a
-read-only provider for the Electrolux PayPerWash portal.
+provider for the Electrolux PayPerWash portal.
 
 ```
 Home Assistant  ──►  laundry_hub (core)  ──►  provider plugin  ──►  vendor API
@@ -98,7 +98,6 @@ tabs:
         entity: sensor.afd51_bystaevnevej_25_27_next_booking
       - type: custom:laundry-reservations-card-v1
         venue: afd51_bystaevnevej_25_27
-        read_only: true
       - type: custom:laundry-availability-card-v1
         venue: afd51_bystaevnevej_25_27
         entity: sensor.afd51_bystaevnevej_25_27_next_booking
@@ -112,9 +111,12 @@ The balance card accepts `venue`, `entity` (balance or next-booking sensor), or
 `entry_id`; pin the venue or sensor if the entry has several rooms. It reads the
 matching balance sensor and shows only runs in Home Assistant’s current calendar
 month from the up-to-30 runs the provider publishes. There is no month selector;
-`history_periods` are statement totals, not additional runs. Odense’s bookings
-and availability are read-only; “Taken” means not bookable in the portal, not
-necessarily occupied.
+`history_periods` are statement totals, not additional runs. In Odense, select
+**Book** on a free slot in the availability card or **Cancel** next to one of
+your reservations. The portal enforces its own booking limits; the card shows
+its refusal message. “Taken” means not bookable in the portal, not necessarily
+occupied. To hide booking or cancellation controls, set `read_only: true` on
+the corresponding card.
 
 ### Personal laundry history (e-vaskeri)
 
@@ -176,14 +178,17 @@ in the terminal list. Times default to `Europe/Copenhagen`. The provider
 selects the terminal after signing in; logging in alone does not scope the data.
 
 This provider supplies a DKK balance sensor, next-booking sensor, bookings
-calendar and refresh button. The next-booking sensor also carries recent posted
+calendar, refresh button, and a button to cancel the next booking. The
+next-booking sensor also carries recent posted
 transactions as `history` and the portal's current week as `groups`, a list of
 `{name, slots: [{start, end, free}]}` with timezone-aware ISO timestamps.
 `free: false` means the portal will not offer that slot; it does not prove a
 machine is occupied. The saved portal shows a VASK grid, without a dryer-group
 selector. No separate dryer grid is published without evidence of its calendar.
-Live machine status, per-machine programmes, booking, and cancellation are not
-supported. Use the read-only bookings and availability cards shown above.
+Live machine status and per-machine programmes are not supported. Booking uses
+`laundry_hub.book` with the group name (e.g. `machine_id: VASK`) and the exact slot
+start; the portal sets the slot length. Cancellation uses `laundry_hub.cancel`
+with the reservation ID.
 
 ## Entities
 
@@ -318,7 +323,7 @@ custom_components/laundry_hub/
   providers/
     kombine_flex.py # Nortec e-vaskeri (dk.nortec.elaundry)
     rco_vision.py   # Electrolux Vision Mobile (com.electrolux.visionmobile)
-    payperwash.py   # Electrolux PayPerWash (Vision Web, read-only)
+    payperwash.py   # Electrolux PayPerWash (Vision Web)
   coordinator.py    # polling, state-transition detection, notifications
   config_flow.py    # provider-driven forms, reauth, options
   sensor.py binary_sensor.py button.py calendar.py

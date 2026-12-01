@@ -19,6 +19,7 @@ class Node {
     this.children = children;
   }
   click() { this.onclick?.(); }
+  addEventListener(name, callback) { this[`on${name}`] = callback; }
 }
 
 function load(type, storage = new Map(), overrides = {}) {
@@ -201,3 +202,42 @@ test("availability renders all 28 slots under seven local days, with honest stat
   assert.doesNotMatch(html, /<button\b|<select\b/);
   assert.match(sensorCard("laundry-availability-card", { venue: odense }), /No availability slots reported/);
 });
+
+for (const refused of [false, true]) {
+  test(`availability submits a group slot and ${refused ? "shows the portal refusal" : "renders the refreshed slot"}`, async () => {
+    const { card } = load("laundry-availability-card");
+    const id = entity(odense, "next_booking");
+    const start = "2026-12-20T07:00:00+01:00";
+    const slot = { start, end: "2026-12-20T11:00:00+01:00", free: true };
+    const payloads = [];
+    const callService = async (...args) => {
+      payloads.push(JSON.parse(JSON.stringify(args)));
+      if (refused) throw new Error("Ingen flere reservationer <VASK>");
+      update(false);
+      return { response: { reservation_id: `${odense}:VASK:2026-12-20T07:00` } };
+    };
+    const update = (free) => { card.hass = { ...hass, callService, states: {
+      ...states, [id]: state(odense, "odense", "unknown", {
+        booking_available: true, groups: [{ name: "VASK", slots: [{ ...slot, free }, {
+          start: slot.end, end: "2026-12-20T15:00:00+01:00", free: false,
+        }] }],
+      }),
+    } }; };
+    card.setConfig({ venue: odense, entity: id, read_only: true });
+    update(true);
+    assert.doesNotMatch(card.shadowRoot.innerHTML, /data-book-slot/);
+    card.setConfig({ venue: odense, entity: id });
+    assert.equal((card.shadowRoot.innerHTML.match(/data-book-slot/g) || []).length, 1);
+    await card.shadowRoot.onclick({ target: { closest: () => ({ dataset: { bookSlot: "0" } }) } });
+    assert.deepEqual(payloads, [["laundry_hub", "book", {
+      machine_id: "VASK", venue_id: odense, entry_id: "odense", start,
+    }, null, false, true]]);
+    if (refused) {
+      assert.match(card.shadowRoot.innerHTML, /Ingen flere reservationer &lt;VASK&gt;/);
+      assert.match(card.shadowRoot.innerHTML, /data-book-slot/);
+    } else {
+      assert.match(card.shadowRoot.innerHTML, /Reservation booked/);
+      assert.doesNotMatch(card.shadowRoot.innerHTML, /data-book-slot/);
+    }
+  });
+}

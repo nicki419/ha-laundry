@@ -1,4 +1,4 @@
-"""Read-only Electrolux Vision Web postbacks and Danish HTML parsers."""
+"""Electrolux Vision Web postbacks and Danish HTML parsers."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from ..provider.base import (
     AvailabilitySlot,
     HistoryItem,
     LaundryAuthError,
+    LaundryBookingError,
     LaundryConnectionError,
     LaundryError,
     LaundryNotFoundError,
@@ -72,6 +73,9 @@ _VOID = frozenset(
 )
 _NAV = {BOOKINGS: "ctl00$LinkMain", BALANCE: "ctl00$LinkBalance", CALENDAR: "ctl00$LinkBooking"}
 _NEXT = f"{CONTENT}hlNext"
+_CANCEL_FIELD = re.compile(re.escape(CONTENT) + r"DataGridBookings\$ctl\d+\$ctl00")
+_SLOT_POSTBACK = re.compile(r"(?:javascript:)?__doPostBack\('([^']+)',\s*'([^']+)'\);?")
+_MAX_WEEK_STEPS = 8
 
 
 def _shape(page: str, reason: str) -> LaundryError:
@@ -206,31 +210,39 @@ def _timed(day: date, clock: str, zone: tzinfo) -> datetime:
     return datetime.combine(day, time.fromisoformat(clock), zone)
 
 
-def _rows(table: _Element):
+def _row_cells(table: _Element):
     for row in table.walk("tr"):
         yield [
-            cell.text
-            for cell in row.contents
-            if isinstance(cell, _Element) and cell.tag in ("td", "th")
+            cell for cell in row.contents if isinstance(cell, _Element) and cell.tag in ("td", "th")
         ]
 
 
-def parse_bookings(
+def _rows(table: _Element):
+    for cells in _row_cells(table):
+        yield [cell.text for cell in cells]
+
+
+def reservation_id(venue_id: str, group: str, start: datetime) -> str:
+    """Use a normalized group key and local slot time, never a postback token."""
+    return f"{venue_id}:{slugify(group).upper()}:{start:%Y-%m-%dT%H:%M}"
+
+
+def _booking_rows(
     html: str | _Element, venue_id: str, zone: tzinfo, now: datetime
-) -> tuple[Reservation, ...]:
+) -> tuple[tuple[Reservation, str | None], ...]:
     root = _root(html)
     heading = _text(root, "lbBokningarRubrik", BOOKINGS)
     count = re.fullmatch(r"Dine nuværende bestillinger\s*\(\s*(\d{1,5})\s*\)", heading)
     if not count:
         raise _shape(BOOKINGS, "unexpected booking count heading")
     table = root.by_id("DataGridBookings")
-    rows = list(_rows(table)) if table is not None else []
+    rows = list(_row_cells(table)) if table is not None else []
     if len(rows) != int(count[1]):
         raise _shape(BOOKINGS, "booking count does not match the listed rows")
     reservations = []
-    for row in rows:
+    for cells in rows:
         try:
-            label, group, starts, separator, ends, *_ = row
+            label, group, starts, separator, ends, *_ = [cell.text for cell in cells]
             weekday, day, month = label.split()
             if not group or separator != "-":
                 raise ValueError
@@ -240,18 +252,38 @@ def parse_bookings(
                 raise ValueError
         except (ValueError, KeyError):
             raise _shape(BOOKINGS, "invalid booking row") from None
-        reservations.append(
-            Reservation(
-                id=f"{venue_id}_{slugify(group)}_{start:%Y%m%d_%H%M}_{end:%H%M}",
-                venue_id=venue_id,
-                start=start,
-                end=end,
-                machine_name=group,
-                can_cancel=False,
-                active=start <= now < end,
-            )
+        fields = [
+            name
+            for cell in cells[5:]
+            for control in cell.walk("input")
+            if control.attrs.get("type") == "submit"
+            and "disabled" not in control.attrs
+            and control.attrs.get("value") == "Afbestille"
+            and (name := control.attrs.get("name"))
+            and _CANCEL_FIELD.fullmatch(name)
+        ]
+        cancel = fields[0] if len(fields) == 1 else None
+        reservation = Reservation(
+            id=reservation_id(venue_id, group, start),
+            venue_id=venue_id,
+            start=start,
+            end=end,
+            machine_name=group,
+            can_cancel=cancel is not None,
+            active=start <= now < end,
         )
-    return tuple(sorted(reservations, key=lambda booking: booking.start))
+        reservations.append((reservation, cancel))
+    ids = {booking.id for booking, _ in reservations}
+    controls = [cancel for _, cancel in reservations if cancel is not None]
+    if len(ids) != len(reservations) or len(controls) != len(set(controls)):
+        raise _shape(BOOKINGS, "ambiguous booking rows")
+    return tuple(sorted(reservations, key=lambda row: row[0].start))
+
+
+def parse_bookings(
+    html: str | _Element, venue_id: str, zone: tzinfo, now: datetime
+) -> tuple[Reservation, ...]:
+    return tuple(booking for booking, _ in _booking_rows(html, venue_id, zone, now))
 
 
 def _amount(text: str) -> Decimal:
@@ -305,9 +337,9 @@ def parse_balance(html: str | _Element, venue_id: str, zone: tzinfo) -> BalanceP
     return BalancePage(account, tuple(history), tuple(tuple(row) for row in rows[1:]))
 
 
-def parse_calendar(
+def _calendar(
     html: str | _Element, venue_id: str, zone: tzinfo, now: datetime
-) -> AvailabilityGroup:
+) -> tuple[AvailabilityGroup, dict[datetime, _Element]]:
     root = _root(html)
     caption = _text(root, "lbCalendarCaption", CALENDAR)
     name, separator, _ = caption.partition(" (")
@@ -316,6 +348,7 @@ def parse_calendar(
     month = _text(root, "lbCalendarDatum", CALENDAR)
     labels = [_text(root, f"lbCalendarDag{index}", CALENDAR) for index in range(7)]
     slots = {}
+    controls = {}
     groups = set()
     try:
         weekday, day = labels[0].split()
@@ -341,17 +374,24 @@ def parse_calendar(
                 raise ValueError
             day = days[day_index]
             start, end = _timed(day, period[1], zone), _timed(day, period[2], zone)
-            if end <= start:
+            if end <= start or start in controls:
                 raise ValueError
             slots[key_pair] = AvailabilitySlot(
                 start, end, period[3] == "Ledigt" and "disabled" not in control.attrs
             )
+            controls[start] = control
             groups.add(group)
     except (ValueError, KeyError):
         raise _shape(CALENDAR, "invalid calendar date or slot") from None
     if len(slots) != 28 or len(groups) != 1:
         raise _shape(CALENDAR, "expected one group and a seven-day, four-slot grid")
-    return AvailabilityGroup(venue_id, name, tuple(slots[key] for key in sorted(slots)))
+    return AvailabilityGroup(venue_id, name, tuple(slots[key] for key in sorted(slots))), controls
+
+
+def parse_calendar(
+    html: str | _Element, venue_id: str, zone: tzinfo, now: datetime
+) -> AvailabilityGroup:
+    return _calendar(html, venue_id, zone, now)[0]
 
 
 @dataclass(slots=True, repr=False)
@@ -373,7 +413,7 @@ class _Page:
 
 
 class PortalClient:
-    """Keep the active WebForms page; expose only known read-only navigation."""
+    """Use page-local WebForms state, never public IDs as postback controls."""
 
     def __init__(self, session, base_url: str):
         self.session = session
@@ -405,7 +445,14 @@ class PortalClient:
             and not candidate.fragment
         )
 
-    async def _request(self, url: str, expected: str, data: dict[str, str] | None = None) -> _Page:
+    async def _request(
+        self,
+        url: str,
+        expected: str,
+        data: dict[str, str] | None = None,
+        *,
+        allow_result_page: bool = False,
+    ) -> _Page:
         try:
             for _ in range(6):
                 if not self._in_tenant(url):
@@ -444,9 +491,12 @@ class PortalClient:
         if expected != LOGIN and (final_name == LOGIN or root.by_id("tbPassword") is not None):
             self.page = None
             raise LaundryAuthError("PayPerWash login rejected or session expired")
-        if final_name != expected:
-            raise _shape(expected, "unexpected response page")
         page = _Page(final_url, root)
+        if final_name != expected:
+            if allow_result_page:
+                # Result pages are not used as a source of further postbacks.
+                return page
+            raise _shape(expected, "unexpected response page")
         # Do not replace the input to the next postback with an unusable page.
         page.state()
         return page
@@ -489,6 +539,139 @@ class PortalClient:
             raise LaundryAuthError("PayPerWash login required")
         self.page = await self._postback(self.page, _NAV[expected], expected)
         return self.page.root
+
+    async def _calendar_for(
+        self, venue_id: str, start: datetime, now: datetime
+    ) -> tuple[AvailabilityGroup, dict[datetime, _Element]]:
+        zone = start.tzinfo
+        assert zone is not None
+        root = await self.open(CALENDAR)
+        seen = set()
+        for step in range(_MAX_WEEK_STEPS + 1):
+            group, controls = _calendar(root, venue_id, zone, now)
+            first, last = min(controls).date(), max(controls).date()
+            if first <= start.date() <= last:
+                return group, controls
+            if first in seen or step == _MAX_WEEK_STEPS:
+                break
+            seen.add(first)
+            button_id = "btCalendarNext" if start.date() > last else "btCalendarPrevious"
+            button = root.by_id(button_id)
+            target = f"{CONTENT}{button_id}"
+            if (
+                button is None
+                or "disabled" in button.attrs
+                or not (button.attrs.get("name") == target or _target(button) == target)
+            ):
+                break
+            assert self.page is not None
+            self.page = await self._postback(self.page, target, CALENDAR)
+            root = self.page.root
+        raise LaundryBookingError("The requested date is not in the PayPerWash calendar.")
+
+    @staticmethod
+    def _action_message(page: _Page) -> str:
+        message = page.root.by_id("MessageText")
+        kind = page.root.by_id("MessageType")
+        text = message.text if message else ""
+        if text and kind and (kind.attrs.get("value") or "").upper() == "ERROR":
+            raise LaundryBookingError(text)
+        return text
+
+    async def book(
+        self, venue_id: str, group_name: str, start: datetime, now: datetime
+    ) -> Reservation:
+        group, controls = await self._calendar_for(venue_id, start, now)
+        if group.name.casefold() != group_name.casefold():
+            raise LaundryNotFoundError("PayPerWash booking group not found.")
+        slot = next((slot for slot in group.slots if slot.start == start), None)
+        if slot is None:
+            raise LaundryBookingError("The requested start is not a PayPerWash slot.")
+        if not slot.free:
+            raise LaundryBookingError("Kan ikke bestilles")
+        control = controls[start]
+        key = (control.attrs.get("id") or "").removeprefix("BookPass")
+        action = _SLOT_POSTBACK.fullmatch(control.attrs.get("onclick") or "")
+        if (
+            not re.fullmatch(r"[0-6],[1-4],\d+,", key)
+            or control.attrs.get("name") != f"{CONTENT}{key}"
+            or control.attrs.get("type") != "submit"
+            or not action
+            or action.groups() != (f"BookPass{key}", key)
+        ):
+            raise LaundryBookingError(
+                "PayPerWash did not supply a valid booking control for this slot."
+            )
+
+        zone = start.tzinfo
+        assert self.page is not None and zone is not None
+        source = self.page
+        result = await self._request(
+            source.url,
+            CALENDAR,
+            {**source.state(), "__EVENTTARGET": action[1], "__EVENTARGUMENT": action[2]},
+            allow_result_page=True,
+        )
+        message = self._action_message(result)
+        calendar_reply = urlsplit(result.url).path.rsplit("/", 1)[-1] == CALENDAR
+        if calendar_reply:
+            self.page = result
+            bookings_root = await self.open(BOOKINGS)
+        else:
+            # Some tenants redirect to a result page on success. Its content
+            # is not confirmation: re-open Min side using the same session.
+            self.page = await self._request(urljoin(self.base_url, f"Booking/{BOOKINGS}"), BOOKINGS)
+            bookings_root = self.page.root
+        bookings = parse_bookings(bookings_root, venue_id, zone, now)
+        expected_id = reservation_id(venue_id, group.name, start)
+        confirmed = next((booking for booking in bookings if booking.id == expected_id), None)
+        if confirmed is None or confirmed.end != slot.end:
+            raise LaundryBookingError(
+                message or "The reservation did not appear on PayPerWash Min side."
+            )
+
+        if calendar_reply and result.root.by_id("lbCalendarCaption") is not None:
+            confirmed_group, confirmed_controls = _calendar(result.root, venue_id, zone, now)
+        else:
+            confirmed_group, confirmed_controls = await self._calendar_for(venue_id, start, now)
+        if start not in confirmed_controls and calendar_reply:
+            # An action may have reset the displayed week.
+            confirmed_group, confirmed_controls = await self._calendar_for(venue_id, start, now)
+        booked_cell = confirmed_controls.get(start)
+        if (
+            confirmed_group.name != group.name
+            or booked_cell is None
+            or "disabled" not in booked_cell.attrs
+            or not (booked_cell.attrs.get("title") or "").endswith("(Kan ikke bestilles)")
+        ):
+            raise LaundryBookingError(
+                message
+                or "PayPerWash Min side lists the reservation, but the calendar did not confirm it."
+            )
+        return confirmed
+
+    async def cancel(self, venue_id: str, reservation: str, zone: tzinfo, now: datetime) -> None:
+        rows = _booking_rows(await self.open(BOOKINGS), venue_id, zone, now)
+        fields = {booking.id: name for booking, name in rows}
+        if reservation not in fields:
+            raise LaundryNotFoundError("PayPerWash reservation not found.")
+        name = fields[reservation]
+        if name is None:
+            raise LaundryBookingError(
+                "PayPerWash does not offer cancellation for this reservation."
+            )
+        assert self.page is not None
+        self.page = await self._request(
+            self.page.url,
+            BOOKINGS,
+            {**self.page.state(), "__EVENTTARGET": "", "__EVENTARGUMENT": "", name: "Afbestille"},
+        )
+        message = self._action_message(self.page)
+        booked = parse_bookings(await self.open(BOOKINGS), venue_id, zone, now)
+        if any(booking.id == reservation for booking in booked):
+            raise LaundryBookingError(
+                message or "The reservation is still listed on PayPerWash Min side."
+            )
 
     def has_next_transactions(self) -> bool:
         if not self.page or urlsplit(self.page.url).path.rsplit("/", 1)[-1] != BALANCE:

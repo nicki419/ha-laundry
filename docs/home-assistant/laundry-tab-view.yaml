@@ -41,7 +41,6 @@ sections:
             entity: sensor.afd51_bystaevnevej_25_27_next_booking
           - type: custom:laundry-reservations-card-v1
             venue: afd51_bystaevnevej_25_27
-            read_only: true
           - type: custom:laundry-availability-card-v1
             venue: afd51_bystaevnevej_25_27
             entity: sensor.afd51_bystaevnevej_25_27_next_booking

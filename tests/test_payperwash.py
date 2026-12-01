@@ -1,6 +1,7 @@
 """Offline PayPerWash portal and Home Assistant contract tests."""
 
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,11 +10,13 @@ from zoneinfo import ZoneInfo
 import pytest
 from homeassistant import config_entries
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.laundry_hub.const import CONF_CREDENTIALS, CONF_PROVIDER, DOMAIN
 from custom_components.laundry_hub.provider import (
     LaundryAuthError,
+    LaundryBookingError,
     LaundryError,
     MachineKind,
     create_provider,
@@ -191,7 +194,8 @@ def test_bookings_fixture_keeps_local_day_group_and_times():
     assert booking.start == datetime(2026, 12, 13, 7, tzinfo=LOCAL)
     assert booking.end == datetime(2026, 12, 13, 11, tzinfo=LOCAL)
     assert booking.machine_name == "VASK"
-    assert booking.machine_id is None and not booking.can_cancel
+    assert booking.machine_id is None and booking.can_cancel
+    assert booking.id == f"{VENUE}:VASK:2026-12-13T07:00"
     assert booking.id == parse_bookings(fixture("bookings"), VENUE, LOCAL, NOW)[0].id
     assert "__" not in booking.id
 
@@ -318,7 +322,273 @@ async def test_statement_pages_with_only_adjustments_do_not_block_older_runs(mon
     assert not snapshot.history_truncated
 
 
-async def test_registered_config_flow_and_read_only_entities(hass, monkeypatch):
+BOOK_PATH = "Booking/BookingMain.aspx"
+CAL_PATH = "Booking/BookingCalendar.aspx"
+BOOK_START = datetime(2026, 12, 1, 7, tzinfo=LOCAL)
+TEST_ID = f"{VENUE}:VASK:2026-12-01T07:00"
+CANCEL_FIELD = f"{C}DataGridBookings$ctl03$ctl00"
+
+
+class ActionSession(FakeSession):
+    def __init__(self, *, booking_reply="calendar_booked", add_booking=True, remove_booking=True):
+        super().__init__()
+        self.booking_reply = booking_reply
+        self.add_booking = add_booking
+        self.remove_booking = remove_booking
+
+    async def post(self, url, *, data, **kwargs):
+        target = data.get("__EVENTTARGET", "")
+        if target.startswith("BookPass"):
+            self.calls.append(("POST", url, data))
+            if self.add_booking:
+                self.bookings = (BOOK_PATH, fixture("bookings_two"))
+            return self.response(CAL_PATH, fixture(self.booking_reply))
+        if CANCEL_FIELD in data:
+            self.calls.append(("POST", url, data))
+            if self.remove_booking:
+                self.bookings = (BOOK_PATH, fixture("bookings"))
+            return self.response(*self.bookings)
+        return await super().post(url, data=data, **kwargs)
+
+
+async def test_booking_and_cancellation_round_trip_exact_webforms_controls(monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    session = ActionSession()
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    assert provider.capabilities.booking and provider.capabilities.cancellation
+    booked = await provider.async_book("VASK", venue_id=VENUE, start=BOOK_START.astimezone(UTC))
+    assert booked.id == TEST_ID
+    assert booked.can_cancel and booked.start == BOOK_START
+    assert session.calls[-2] == (
+        "POST",
+        BASE + CAL_PATH,
+        {
+            "__EVENTTARGET": "BookPass1,1,1,",
+            "__EVENTARGUMENT": "1,1,1,",
+            "__VIEWSTATE": "fixture-calendar-__viewstate",
+            "__VIEWSTATEGENERATOR": "D7E5A4EE",
+            "__EVENTVALIDATION": "fixture-calendar-__eventvalidation",
+            "ctl00$MessageType": "ERROR",
+        },
+    )
+    assert session.calls[-1][2]["__EVENTTARGET"] == "ctl00$LinkMain"
+    await provider.async_cancel(booked.id, venue_id=VENUE)
+    assert session.calls[-2] == (
+        "POST",
+        BASE + BOOK_PATH,
+        {
+            "__EVENTTARGET": "",
+            "__EVENTARGUMENT": "",
+            CANCEL_FIELD: "Afbestille",
+            "__VIEWSTATE": "two-__VIEWSTATE",
+            "__VIEWSTATEGENERATOR": "two-__VIEWSTATEGENERATOR",
+            "__EVENTVALIDATION": "two-__EVENTVALIDATION",
+            "ctl00$MessageType": "ERROR",
+        },
+    )
+    assert session.calls[-1][2]["__EVENTTARGET"] == "ctl00$LinkMain"
+
+
+async def test_booking_redirect_is_verified_with_fresh_account_and_calendar_reads(monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+
+    class RedirectActionSession(ActionSession):
+        async def get(self, url, **kwargs):
+            if url == BASE + BOOK_PATH:
+                self.calls.append(("GET", url, kwargs))
+                return self.response(*self.bookings)
+            if url == BASE + "Booking/BookingResult.aspx":
+                self.calls.append(("GET", url, kwargs))
+                return self.response("Booking/BookingResult.aspx", "<p>Result page</p>")
+            return await super().get(url, **kwargs)
+
+        async def post(self, url, *, data, **kwargs):
+            target = data.get("__EVENTTARGET", "")
+            if target.startswith("BookPass"):
+                self.calls.append(("POST", url, data))
+                self.bookings = (BOOK_PATH, fixture("bookings_two"))
+                return SimpleNamespace(
+                    status=302, headers={"Location": "BookingResult.aspx"}, release=lambda: None
+                )
+            if target == "ctl00$LinkBooking" and self.bookings[1] == fixture("bookings_two"):
+                self.calls.append(("POST", url, data))
+                return self.response(CAL_PATH, fixture("calendar_booked"))
+            return await super().post(url, data=data, **kwargs)
+
+    session = RedirectActionSession()
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    assert (await provider.async_book("VASK", venue_id=VENUE, start=BOOK_START)).id == TEST_ID
+    assert [call[:2] for call in session.calls[-4:]] == [
+        ("POST", BASE + CAL_PATH),
+        ("GET", BASE + "Booking/BookingResult.aspx"),
+        ("GET", BASE + BOOK_PATH),
+        ("POST", BASE + BOOK_PATH),
+    ]
+    assert session.calls[-1][2]["__EVENTTARGET"] == "ctl00$LinkBooking"
+
+
+@pytest.mark.parametrize(("delta", "direction"), [(-7, "Next"), (7, "Previous")])
+async def test_booking_pages_to_the_requested_week_before_resolving_slot(
+    monkeypatch, delta, direction
+):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    original = fixture("calendar")
+    first_day = datetime(2026, 11, 30) + timedelta(days=delta)
+    month = "Nov" if delta < 0 else "Dec"
+    shifted = original.replace("fixture-calendar-", "fixture-shifted-")
+    shifted = re.sub(
+        r'(id="lbCalendarDag([0-6])"[^>]*>\w+<br>)\d+',
+        lambda match: match[1] + str((first_day + timedelta(days=int(match[2]))).day),
+        shifted.replace(">Nov</span>", f">{month}</span>"),
+    )
+    pager = f"{C}btCalendar{direction}"
+
+    class PagingSession(ActionSession):
+        async def post(self, url, *, data, **kwargs):
+            target = data.get("__EVENTTARGET", "")
+            if target == "ctl00$LinkBooking" or target == pager:
+                self.calls.append(("POST", url, data))
+                return self.response(
+                    CAL_PATH, shifted if target == "ctl00$LinkBooking" else original
+                )
+            return await super().post(url, data=data, **kwargs)
+
+    session = PagingSession()
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    assert (await provider.async_book("VASK", venue_id=VENUE, start=BOOK_START)).id == TEST_ID
+    assert session.calls[-3][1:] == (
+        BASE + CAL_PATH,
+        {
+            "__EVENTTARGET": pager,
+            "__EVENTARGUMENT": "",
+            "__VIEWSTATE": "fixture-shifted-__viewstate",
+            "__VIEWSTATEGENERATOR": "D7E5A4EE",
+            "__EVENTVALIDATION": "fixture-shifted-__eventvalidation",
+            "ctl00$MessageType": "ERROR",
+        },
+    )
+    assert session.calls[-2][2]["__VIEWSTATE"] == "fixture-calendar-__viewstate"
+
+
+async def test_disabled_portal_slot_is_never_posted(monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    session = ActionSession()
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    with pytest.raises(LaundryBookingError, match="Kan ikke bestilles"):
+        await provider.async_book("VASK", venue_id=VENUE, start=BOOK_START.replace(hour=11))
+    assert not any(
+        call[2].get("__EVENTTARGET", "").startswith("BookPass") for call in session.calls
+    )
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        ("calendar_refused", "Du har allerede det maksimale antal bestillinger."),
+        ("calendar_booked", "did not appear"),
+    ],
+)
+async def test_booking_checks_portal_error_and_account_ownership(monkeypatch, reply, message):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    session = ActionSession(booking_reply=reply, add_booking=False)
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    with pytest.raises(LaundryBookingError, match=message):
+        await provider.async_book("VASK", venue_id=VENUE, start=BOOK_START)
+
+
+async def test_cancel_does_not_claim_success_when_the_row_remains(monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    session = ActionSession(remove_booking=False)
+    session.bookings = (BOOK_PATH, fixture("bookings_two"))
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    with pytest.raises(LaundryBookingError, match="still listed"):
+        await provider.async_cancel(TEST_ID, venue_id=VENUE)
+
+
+async def test_group_services_refresh_availability_and_reservations(hass, monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+
+    class ServiceSession(ActionSession):
+        async def post(self, url, *, data, **kwargs):
+            target = data.get("__EVENTTARGET", "")
+            if target == "ctl00$LinkBalance":
+                balance = fixture("balance").replace(
+                    'id="hlNext"', 'id="hlNext" aria-disabled="true"'
+                )
+                return self.response("ELS_DEB/LoadBalance.aspx", balance)
+            if target == "ctl00$LinkBooking" and self.bookings[1] == fixture("bookings_two"):
+                return self.response(CAL_PATH, fixture("calendar_booked"))
+            return await super().post(url, data=data, **kwargs)
+
+    session = ServiceSession()
+    monkeypatch.setattr(
+        "custom_components.laundry_hub.async_create_clientsession", lambda _hass: session
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Odense", data={CONF_PROVIDER: "payperwash", CONF_CREDENTIALS: CONFIG}
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    sensor = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_{VENUE}_next_booking"
+    )
+    assert hass.states.get(sensor).attributes["groups"][0]["slots"][4]["free"] is True
+    response = await hass.services.async_call(
+        DOMAIN,
+        "book",
+        {
+            "machine_id": "VASK",
+            "venue_id": VENUE,
+            "start": BOOK_START.isoformat(),
+        },
+        blocking=True,
+        return_response=True,
+    )
+    assert response["reservation_id"] == TEST_ID
+    attrs = hass.states.get(sensor).attributes
+    assert attrs["groups"][0]["slots"][4]["free"] is False
+    assert any(r["id"] == TEST_ID and r["can_cancel"] for r in attrs["bookings"])
+    await hass.services.async_call(
+        DOMAIN,
+        "cancel",
+        {
+            "entry_id": entry.entry_id,
+            "venue_id": VENUE,
+            "reservation_id": response["reservation_id"],
+        },
+        blocking=True,
+    )
+    # Drain the refresh requested by cancel through HA's normal debouncer.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+    await hass.async_block_till_done()
+    attrs = hass.states.get(sensor).attributes
+    assert attrs["groups"][0]["slots"][4]["free"] is True
+    assert [r["id"] for r in attrs["bookings"]] == [f"{VENUE}:VASK:2026-12-13T07:00"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_registered_config_flow_and_group_entities(hass, monkeypatch):
     from custom_components.laundry_hub.providers import payperwash
 
     monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
@@ -370,6 +640,7 @@ async def test_registered_config_flow_and_read_only_entities(hass, monkeypatch):
         "next_booking",
         "calendar",
         "refresh",
+        "cancel_next_booking",
     }
     next_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_{VENUE}_next_booking"
@@ -377,7 +648,8 @@ async def test_registered_config_flow_and_read_only_entities(hass, monkeypatch):
     attrs = hass.states.get(next_id).attributes
     assert attrs["venue"] == CONFIG["terminal"]
     assert attrs["bookings"][0]["machine"] == "VASK"
-    assert attrs["bookings"][0]["can_cancel"] is False
+    assert attrs["bookings"][0]["can_cancel"] is True
+    assert attrs["booking_available"] is True
     assert len(attrs["history"]) == 5
     assert attrs["history"][0]["price"] == 12.5
     assert attrs["groups"][0]["name"] == "VASK"

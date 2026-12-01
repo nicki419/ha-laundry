@@ -1,8 +1,9 @@
-"""Electrolux PayPerWash / Vision Web provider (read-only)."""
+"""Electrolux PayPerWash / Vision Web provider."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from asyncio import Lock
+from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -10,9 +11,12 @@ from aiohttp import ClientSession
 
 from ..provider import (
     LaundryAuthError,
+    LaundryBookingError,
     LaundryError,
+    LaundryNotFoundError,
     LaundryProvider,
     ProviderCapabilities,
+    Reservation,
     Snapshot,
     Venue,
 )
@@ -46,8 +50,8 @@ class PayPerWashProvider(LaundryProvider):
         statement=True,
         reservations_included_in_snapshot=True,
         live_status=False,
-        booking=False,
-        cancellation=False,
+        booking=True,
+        cancellation=True,
         machine_programs=False,
     )
     config_fields = (
@@ -75,9 +79,14 @@ class PayPerWashProvider(LaundryProvider):
         self._portal: PortalClient | None = None
         self._venue: Venue | None = None
         self._zone: ZoneInfo | None = None
+        self._lock = Lock()  # Each navigation/action sequence owns the current form state.
 
     async def async_connect(self) -> None:
         """Authenticate and explicitly enter the configured terminal."""
+        async with self._lock:
+            await self._connect()
+
+    async def _connect(self) -> None:
         self._venue = None
         try:
             self._zone = ZoneInfo(str(self.config.get("timezone") or "Europe/Copenhagen"))
@@ -98,11 +107,43 @@ class PayPerWashProvider(LaundryProvider):
         terminal = await self._portal.connect(username, password, selection)
         self._venue = Venue(slugify(terminal.label), terminal.label, self.provider_id)
 
-    async def async_fetch_snapshot(self) -> Snapshot:
-        """Read our bookings, the statement and the portal's group calendar."""
+    def _context(self, venue_id: str | None = None) -> tuple[PortalClient, Venue, ZoneInfo]:
         portal, venue, zone = self._portal, self._venue, self._zone
         if portal is None or venue is None or zone is None:
             raise LaundryAuthError("PayPerWash login and terminal selection required")
+        if venue_id is not None and venue_id != venue.id:
+            raise LaundryNotFoundError("PayPerWash terminal not found.")
+        return portal, venue, zone
+
+    async def async_book(
+        self,
+        machine_id: str,
+        *,
+        venue_id: str | None = None,
+        start: datetime | None = None,
+        duration: timedelta | None = None,
+    ) -> Reservation:
+        """Book a group slot. The portal defines its duration."""
+        async with self._lock:
+            portal, venue, zone = self._context(venue_id)
+            if start is None:
+                raise LaundryBookingError("Choose a PayPerWash slot start time.")
+            local_start = start.astimezone(zone) if start.tzinfo else start.replace(tzinfo=zone)
+            return await portal.book(venue.id, machine_id, local_start, _utcnow())
+
+    async def async_cancel(self, reservation_id: str, *, venue_id: str | None = None) -> None:
+        """Resolve and cancel the matching row on a fresh Min side page."""
+        async with self._lock:
+            portal, venue, zone = self._context(venue_id)
+            await portal.cancel(venue.id, reservation_id, zone, _utcnow())
+
+    async def async_fetch_snapshot(self) -> Snapshot:
+        """Read our bookings, the statement and the portal's group calendar."""
+        async with self._lock:
+            return await self._fetch_snapshot()
+
+    async def _fetch_snapshot(self) -> Snapshot:
+        portal, venue, zone = self._context()
         now = _utcnow()
         reservations = parse_bookings(await portal.open(BOOKINGS), venue.id, zone, now)
         page = parse_balance(await portal.open(BALANCE), venue.id, zone)
@@ -134,11 +175,12 @@ class PayPerWashProvider(LaundryProvider):
 
     async def async_close(self) -> None:
         """Close sessions created outside HA entry setup; never close injected sessions."""
-        self._portal = None
-        self._venue = None
-        if self._owns_session and self.session is not None:
-            await self.session.close()
-            self.session = None
+        async with self._lock:
+            self._portal = None
+            self._venue = None
+            if self._owns_session and self.session is not None:
+                await self.session.close()
+                self.session = None
 
 
 PROVIDER_CLASS = PayPerWashProvider
