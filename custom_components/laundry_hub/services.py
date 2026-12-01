@@ -22,6 +22,7 @@ from .const import (
     SERVICE_SLOTS,
 )
 from .provider import LaundryCapabilityError, LaundryError
+from .provider.base import slugify
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,7 +95,7 @@ def _find_runtime(
                 for runtime in runtimes
                 if runtime.provider.capabilities.booking and (snapshot := runtime.coordinator.data)
                 for group in snapshot.availability
-                if group.name.casefold() == machine_id.casefold()
+                if machine_id.casefold() in (group.name.casefold(), slugify(group.name))
                 and (venue_id is None or group.venue_id == venue_id)
             ]
             if len(matches) == 1:
@@ -144,7 +145,11 @@ async def async_register_services(hass: HomeAssistant) -> None:
         machine_id = call.data[ATTR_MACHINE_ID]
         venue_id = call.data.get(ATTR_VENUE_ID)
         runtime = _find_runtime(
-            hass, call.data.get("entry_id"), machine_id=machine_id, venue_id=venue_id
+            hass,
+            call.data.get("entry_id"),
+            machine_id=machine_id,
+            venue_id=venue_id,
+            allow_groups=True,
         )
         try:
             return await runtime.provider.async_slots(

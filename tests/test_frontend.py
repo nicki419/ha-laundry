@@ -5,6 +5,8 @@ from pathlib import Path
 from threading import get_ident
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
+from aiohttp import web
 from homeassistant.core import HomeAssistant
 
 from custom_components.laundry_hub import frontend
@@ -56,10 +58,13 @@ async def test_subtab_cards_and_shared_modules_are_served(hass: HomeAssistant) -
     urls = {call.args[1] for call in add_url.call_args_list}
     view = http.register_view.call_args.args[0]
     request = Mock(app={"hass": hass})
+    assert not any("laundry-availability-card" in url for url in urls)
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(request, "laundry-availability-card.js")
     expected = {
         "laundry-tabs-card.js": True,
         "laundry-balance-card.js": True,
-        "laundry-availability-card.js": True,
+        "laundry-reservations-card.js": True,
         "laundry-card-data.js": False,
         "laundry-date-time.js": False,
     }

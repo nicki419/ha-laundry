@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from asyncio import Lock
-from datetime import UTC, datetime, timedelta
-from typing import ClassVar
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, ClassVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import ClientSession
@@ -20,7 +20,7 @@ from ..provider import (
     Snapshot,
     Venue,
 )
-from ..provider.base import slugify
+from ..provider.base import ReservationRule, ReservationScope, slugify
 from .payperwash_portal import (
     BALANCE,
     BOOKINGS,
@@ -29,6 +29,7 @@ from .payperwash_portal import (
     parse_balance,
     parse_bookings,
     parse_calendar,
+    reservation_id,
 )
 
 _HISTORY_LIMIT = 31  # One extra row lets the existing sensor report truncation.
@@ -115,6 +116,53 @@ class PayPerWashProvider(LaundryProvider):
             raise LaundryNotFoundError("PayPerWash terminal not found.")
         return portal, venue, zone
 
+    async def async_slots(
+        self,
+        machine_id: str,
+        start_date: date,
+        days: int = 1,
+        *,
+        venue_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read pooled turns and match ownership against the account's own bookings."""
+        if type(days) is not int or not 1 <= days <= 14:
+            raise LaundryBookingError("days must be an integer from 1 to 14")
+        async with self._lock:
+            portal, venue, zone = self._context(venue_id)
+            now = _utcnow()
+            group_id = slugify(machine_id)
+            name, first, last, has_next, slots = await portal.calendar_slots(
+                venue.id, group_id, start_date, days, zone, now
+            )
+            own = (
+                {
+                    (booking.id, booking.end): booking
+                    for booking in parse_bookings(await portal.open(BOOKINGS), venue.id, zone, now)
+                }
+                if slots
+                else {}
+            )
+        turns = []
+        for slot in slots:
+            booking = own.get((reservation_id(venue.id, name, slot.start), slot.end))
+            turn = {
+                "start": slot.start.isoformat(),
+                "end": slot.end.isoformat(),
+                "taken": booking is not None or not slot.free,
+                "mine": booking is not None,
+            }
+            if booking is not None and booking.can_cancel:
+                turn["reservation_id"] = booking.id
+            turns.append(turn)
+        return {
+            "machine_id": group_id,
+            "machine_name": name,
+            "from": first.isoformat(),
+            "to": last.isoformat(),
+            "has_next": has_next,
+            "slots": turns,
+        }
+
     async def async_book(
         self,
         machine_id: str,
@@ -162,12 +210,23 @@ class PayPerWashProvider(LaundryProvider):
             history.extend(page.runs)
         has_more = portal.has_next_transactions()
         group = parse_calendar(await portal.open(CALENDAR), venue.id, zone, now)
+        group_id = slugify(group.name)
         return Snapshot(
             provider_id=self.provider_id,
             fetched_at=now,
             account=account,
             venues=(venue,),
             reservations=reservations,
+            reservation_rules=(
+                ReservationRule(
+                    id=group_id,
+                    venue_id=venue.id,
+                    label=group.name,
+                    scope=ReservationScope.VENUE,
+                    # The portal lists our bookings, not how many are allowed.
+                    extra={"booking_group_id": group_id, "booking_timezone": zone.key},
+                ),
+            ),
             history=tuple(sorted(history, key=lambda row: row.at, reverse=True)[:_HISTORY_LIMIT]),
             history_truncated=has_more or len(history) >= _HISTORY_LIMIT,
             availability=(group,),

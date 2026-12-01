@@ -26,7 +26,6 @@ CARDS: tuple[tuple[str, bool], ...] = (
     ("laundry-history-card.js", True),
     ("laundry-tabs-card.js", True),
     ("laundry-balance-card.js", True),
-    ("laundry-availability-card.js", True),
     ("laundry-date-time.js", False),
     ("laundry-card-data.js", False),
 )

@@ -341,6 +341,11 @@ class LaundryReservationQuotaSensor(VenueEntity, SensorEntity):
             "enabled": rule.enabled,
             "exhausted": rule.exhausted,
             "machine_ids": list(rule.machine_ids),
+            **(
+                {"booking_group_id": group_id}
+                if (group_id := rule.extra.get("booking_group_id"))
+                else {}
+            ),
             "calendar_id": rule.extra.get("calendar_id"),
             "location_id": rule.extra.get("location_id"),
             **({"booking_window": booking_window} if all(booking_window.values()) else {}),

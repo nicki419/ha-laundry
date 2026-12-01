@@ -555,19 +555,88 @@ class PortalClient:
             if first in seen or step == _MAX_WEEK_STEPS:
                 break
             seen.add(first)
-            button_id = "btCalendarNext" if start.date() > last else "btCalendarPrevious"
-            button = root.by_id(button_id)
-            target = f"{CONTENT}{button_id}"
-            if (
-                button is None
-                or "disabled" in button.attrs
-                or not (button.attrs.get("name") == target or _target(button) == target)
-            ):
+            target = self._calendar_pager(root, forward=start.date() > last)
+            if target is None:
                 break
-            assert self.page is not None
-            self.page = await self._postback(self.page, target, CALENDAR)
-            root = self.page.root
+            root = await self._page_calendar(target)
         raise LaundryBookingError("The requested date is not in the PayPerWash calendar.")
+
+    @staticmethod
+    def _calendar_pager(root: _Element, *, forward: bool) -> str | None:
+        button_id = "btCalendarNext" if forward else "btCalendarPrevious"
+        button = root.by_id(button_id)
+        target = f"{CONTENT}{button_id}"
+        if (
+            button is not None
+            and "disabled" not in button.attrs
+            and (button.attrs.get("name") == target or _target(button) == target)
+        ):
+            return target
+        return None
+
+    async def _page_calendar(self, target: str) -> _Element:
+        assert self.page is not None
+        self.page = await self._postback(self.page, target, CALENDAR)
+        return self.page.root
+
+    async def calendar_slots(
+        self, venue_id: str, group_id: str, start: date, days: int, zone: tzinfo, now: datetime
+    ) -> tuple[str, date, date, bool, list[AvailabilitySlot]]:
+        """Follow read-only week controls; return only turns in the requested dates."""
+        root = await self.open(CALENDAR)
+        group = parse_calendar(root, venue_id, zone, now)
+        name = group.name
+        if slugify(name) != group_id:
+            raise LaundryNotFoundError("PayPerWash booking group not found.")
+        initial_first = earliest = group.slots[0].start.date()
+        latest = group.slots[-1].start.date()
+        has_next = self._calendar_pager(root, forward=True) is not None
+        slots: dict[datetime, AvailabilitySlot] = {}
+
+        def collect(page: AvailabilityGroup) -> None:
+            slots.update(
+                (slot.start, slot)
+                for slot in page.slots
+                if 0 <= (slot.start.date() - start).days < days
+            )
+
+        collect(group)
+        for forward in (False, True):
+            if (forward and (latest - start).days >= days - 1) or (
+                not forward and start >= earliest
+            ):
+                continue
+            if forward and start < initial_first:
+                # A range can cross the initial page even after paging backwards.
+                root = await self.open(CALENDAR)
+            for _ in range(_MAX_WEEK_STEPS):
+                target = self._calendar_pager(root, forward=forward)
+                if target is None:
+                    break
+                root = await self._page_calendar(target)
+                page = parse_calendar(root, venue_id, zone, now)
+                if page.name != name:
+                    raise _shape(CALENDAR, "booking group changed when paging")
+                first, last = page.slots[0].start.date(), page.slots[-1].start.date()
+                if forward:
+                    if last <= latest:
+                        has_next = False  # Some portals repeat the last page.
+                        break
+                    latest = last
+                    has_next = self._calendar_pager(root, forward=True) is not None
+                else:
+                    if first >= earliest:
+                        break
+                    earliest = first
+                collect(page)
+                if (forward and (latest - start).days >= days - 1) or (
+                    not forward and start >= earliest
+                ):
+                    break
+            else:
+                if forward:
+                    has_next = False
+        return name, earliest, latest, has_next, sorted(slots.values(), key=lambda s: s.start)
 
     @staticmethod
     def _action_message(page: _Page) -> str:
@@ -582,7 +651,7 @@ class PortalClient:
         self, venue_id: str, group_name: str, start: datetime, now: datetime
     ) -> Reservation:
         group, controls = await self._calendar_for(venue_id, start, now)
-        if group.name.casefold() != group_name.casefold():
+        if group_name.casefold() not in (group.name.casefold(), slugify(group.name)):
             raise LaundryNotFoundError("PayPerWash booking group not found.")
         slot = next((slot for slot in group.slots if slot.start == start), None)
         if slot is None:

@@ -56,7 +56,7 @@ function find(node, attr, value) {
 const tabsConfig = { title: "Laundry rooms", tabs: [
   { name: "Sønderborg", cards: [{ type: "custom:test-card", title: "Board" }] },
   { name: "Odense", icon: "mdi:washing-machine", cards: [
-    { type: "custom:test-card", title: "Availability" }, { type: "custom:test-card", title: "Balance" },
+    { type: "custom:test-card", title: "Reservations" }, { type: "custom:test-card", title: "Balance" },
   ] },
 ] };
 
@@ -91,18 +91,18 @@ test("the tab bar switches active children, forwards hass, and cleans up on deta
   assert.equal(second.attrs["aria-selected"], "true");
   assert.ok(board.disconnected);
   assert.equal(panel.children.length, 2);
-  const [availability, balance] = panel.children.map((slot) => slot.children[0]);
-  assert.equal(availability.config.title, "Availability");
+  const [reservations, balance] = panel.children.map((slot) => slot.children[0]);
+  assert.equal(reservations.config.title, "Reservations");
   assert.equal(balance.config.title, "Balance");
-  assert.equal(availability.state, state);
+  assert.equal(reservations.state, state);
   assert.equal(balance.state, state);
   const updated = { states: { second: true } };
   card.hass = updated;
-  assert.equal(panel.children[0].children[0], availability);
-  assert.equal(availability.state, updated);
+  assert.equal(panel.children[0].children[0], reservations);
+  assert.equal(reservations.state, updated);
   assert.equal(balance.state, updated);
   card.disconnectedCallback();
-  assert.ok(availability.disconnected);
+  assert.ok(reservations.disconnected);
   assert.ok(balance.disconnected);
   assert.equal(panel.children.length, 0);
   card.connectedCallback();
@@ -113,12 +113,12 @@ test("the config accepts a default name or index and a click persists by dashboa
   for (const default_tab of ["Odense", 1]) {
     const storage = new Map();
     const { root } = makeTabs(storage, { ...tabsConfig, default_tab });
-    assert.equal(find(root, "role", "tabpanel").children[0].children[0].config.title, "Availability");
+    assert.equal(find(root, "role", "tabpanel").children[0].children[0].config.title, "Reservations");
     find(root, "role", "tablist").children[0].click();
     const reloaded = makeTabs(storage, { ...tabsConfig, default_tab, tabs: [...tabsConfig.tabs].reverse() });
     assert.equal(find(reloaded.root, "role", "tabpanel").children[0].children[0].config.title, "Board");
     const other = makeTabs(storage, { ...tabsConfig, title: "Other", default_tab });
-    assert.equal(find(other.root, "role", "tabpanel").children[0].children[0].config.title, "Availability");
+    assert.equal(find(other.root, "role", "tabpanel").children[0].children[0].config.title, "Reservations");
   }
 });
 
@@ -183,61 +183,3 @@ test("balance allows pinning by entry or balance entity and shows an honest empt
   }
   assert.match(sensorCard("laundry-balance-card", {}), /Configure.*venue.*entity.*entry_id/);
 });
-
-test("availability renders all 28 slots under seven local days, with honest statuses and no controls", () => {
-  const id = entity(odense, "next_booking");
-  const groups = [{ name: "VASK", slots: Array.from({ length: 28 }, (_, i) => {
-    const day = 1 + Math.floor(i / 4);
-    const hour = 7 + (i % 4) * 4;
-    const start = Date.UTC(2026, 10, day, hour);
-    return { start: new Date(start).toISOString(), end: new Date(start + 14_400_000).toISOString(), free: i % 2 === 0 };
-  }).reverse() }];
-  const html = sensorCard("laundry-availability-card", { venue: odense, entity: id }, { states: {
-    ...states, [id]: state(odense, "odense", "unknown", { groups }),
-  } });
-  assert.match(html, /VASK[\s\S]*Sun 1 Nov[\s\S]*08:00–12:00[\s\S]*Free[\s\S]*12:00–16:00[\s\S]*Taken/);
-  assert.match(html, /Sat 7 Nov/);
-  assert.equal((html.match(/class="slot"/g) || []).length, 28);
-  assert.match(html, /Taken.*not bookable.*not necessarily occupied/);
-  assert.doesNotMatch(html, /<button\b|<select\b/);
-  assert.match(sensorCard("laundry-availability-card", { venue: odense }), /No availability slots reported/);
-});
-
-for (const refused of [false, true]) {
-  test(`availability submits a group slot and ${refused ? "shows the portal refusal" : "renders the refreshed slot"}`, async () => {
-    const { card } = load("laundry-availability-card");
-    const id = entity(odense, "next_booking");
-    const start = "2026-12-20T07:00:00+01:00";
-    const slot = { start, end: "2026-12-20T11:00:00+01:00", free: true };
-    const payloads = [];
-    const callService = async (...args) => {
-      payloads.push(JSON.parse(JSON.stringify(args)));
-      if (refused) throw new Error("Ingen flere reservationer <VASK>");
-      update(false);
-      return { response: { reservation_id: `${odense}:VASK:2026-12-20T07:00` } };
-    };
-    const update = (free) => { card.hass = { ...hass, callService, states: {
-      ...states, [id]: state(odense, "odense", "unknown", {
-        booking_available: true, groups: [{ name: "VASK", slots: [{ ...slot, free }, {
-          start: slot.end, end: "2026-12-20T15:00:00+01:00", free: false,
-        }] }],
-      }),
-    } }; };
-    card.setConfig({ venue: odense, entity: id, read_only: true });
-    update(true);
-    assert.doesNotMatch(card.shadowRoot.innerHTML, /data-book-slot/);
-    card.setConfig({ venue: odense, entity: id });
-    assert.equal((card.shadowRoot.innerHTML.match(/data-book-slot/g) || []).length, 1);
-    await card.shadowRoot.onclick({ target: { closest: () => ({ dataset: { bookSlot: "0" } }) } });
-    assert.deepEqual(payloads, [["laundry_hub", "book", {
-      machine_id: "VASK", venue_id: odense, entry_id: "odense", start,
-    }, null, false, true]]);
-    if (refused) {
-      assert.match(card.shadowRoot.innerHTML, /Ingen flere reservationer &lt;VASK&gt;/);
-      assert.match(card.shadowRoot.innerHTML, /data-book-slot/);
-    } else {
-      assert.match(card.shadowRoot.innerHTML, /Reservation booked/);
-      assert.doesNotMatch(card.shadowRoot.innerHTML, /data-book-slot/);
-    }
-  });
-}

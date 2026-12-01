@@ -11,7 +11,7 @@ book:
       required: true
       selector:
         text:
-      description: Machine id, as exposed in the machine sensor attributes.
+      description: Machine id from the machine sensor, or booking_group_id from the reservations-left sensor.
       example: vask_1
     venue_id:
       required: false
@@ -73,11 +73,11 @@ slots:
       required: true
       selector:
         text:
-      description: Machine id from the machine status sensor.
+      description: Machine id from the machine sensor, or booking_group_id from the reservations-left sensor.
     venue_id:
       selector:
         text:
-      description: Laundry room id from the machine status sensor.
+      description: Laundry room id from the selected sensor.
     date:
       required: true
       selector:

@@ -133,7 +133,9 @@ class ReservationRule:
     """One reservation quota, as the provider reports it.
 
     ``remaining`` is what the vendor actually said ("Du har 2 reservationer
-    tilbage"); ``limit`` is only set when the provider states a maximum.
+    tilbage"); ``limit`` is only set when the provider states a maximum. A
+    pooled calendar can supply ``extra["booking_group_id"]`` instead of machine
+    IDs; this public ID is used by the booking and slots services.
     """
 
     id: str
@@ -404,7 +406,7 @@ class LaundryProvider(ABC):
         *,
         venue_id: str | None = None,
     ) -> dict[str, Any]:
-        """Read a chunk of a machine's booking calendar without changing it."""
+        """Read a chunk of a machine or pooled group's calendar without changing it."""
         raise LaundryCapabilityError(
             f"{self.display_name or self.provider_id} does not support browsing slots"
         )

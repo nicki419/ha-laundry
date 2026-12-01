@@ -33,7 +33,7 @@
 
 import { calendarDayKey, dateTimeSettings, laundryDateTime } from "./laundry-date-time.js";
 
-const CARD_VERSION = "0.2.1";
+const CARD_VERSION = "0.2.2";
 
 const CARD_CSS = `
   :host { display: block; }
@@ -107,6 +107,10 @@ const OVERLAY_CSS = `
   .laundry-reservations-overlay .slot.taken .time { text-decoration: line-through; }
   .laundry-reservations-overlay .slot.mine { border-color: var(--primary-color, #3b82f6); opacity: 1; }
   .laundry-reservations-overlay .slot-state { display: block; font-size: 0.75rem; }
+  .laundry-reservations-overlay .slot.cancelable { border: 1px solid var(--primary-color, #3b82f6);
+    border-radius: 8px; padding: 4px 8px; text-align: center; }
+  .laundry-reservations-overlay .slot.cancelable button { margin-top: 4px;
+    color: var(--error-color, #c62828); }
   .laundry-reservations-overlay .note { margin-top: 8px; color: var(--secondary-text-color, #555); }
   .laundry-reservations-overlay .error { color: var(--error-color, #c62828); }
 `;
@@ -214,7 +218,10 @@ class LaundryReservationsCard extends HTMLElement {
           timeZone: attrs.booking_timezone,
           exhausted: attrs.exhausted === true,
           enabled: attrs.enabled !== false,
-          machineIds: Array.isArray(attrs.machine_ids) ? attrs.machine_ids : [],
+          machineIds: attrs.machine_ids,
+          group: attrs.booking_group_id ? {
+            id: attrs.booking_group_id, name: attrs.category, bookingAvailable: true,
+          } : undefined,
         });
       } else if (entityId.endsWith("_available_machines")) {
         venue.free = num(state.state);
@@ -333,7 +340,7 @@ class LaundryReservationsCard extends HTMLElement {
   }
 
   _renderQuota(venue, quota) {
-    const machines = quota.machineIds
+    const machines = quota.group ? [quota.group] : quota.machineIds
       .map((id) => venue.machines.get(id))
       .filter(Boolean);
     if (!machines.length) {
@@ -347,18 +354,19 @@ class LaundryReservationsCard extends HTMLElement {
         <div class="note">No machines are assigned to this category here.</div>
       </div>`;
     }
+    const quotaText = this._quotaText(quota);
     return `<div class="quota">
-      <div class="quota-head">
+      ${quota.group && !quotaText ? "" : `<div class="quota-head">
         <span class="quota-label">${this._escape(quota.label)}</span>
-        <span class="quota-left${quota.exhausted ? " none" : ""}">${this._quotaText(quota)}</span>
-      </div>
+        <span class="quota-left${quota.exhausted ? " none" : ""}">${quotaText}</span>
+      </div>`}
       <div class="machines">
         ${machines
           .map(
             (machine) => `<button class="machine" type="button" aria-haspopup="dialog"
               data-machine="${this._escape(machine.id)}" data-quota="${this._escape(quota.entityId)}"
               data-state="${this._escape(machine.state)}" ${machine.bookingAvailable ? "" : "disabled"}>
-              <span class="dot" aria-hidden="true"></span>${this._escape(machine.name)}
+              ${quota.group ? "" : '<span class="dot" aria-hidden="true"></span>'}${this._escape(machine.name)}
               ${machine.state === "running" ? '<span class="running-label">running</span>' : ""}
             </button>`
           )
@@ -379,10 +387,11 @@ class LaundryReservationsCard extends HTMLElement {
       button.addEventListener("click", () => this._cancel(button));
     });
     this.shadowRoot.querySelectorAll("button[data-machine]").forEach((button) => {
-      button.addEventListener("click", () => this._openOverlay(
-        venue, venue.quotas.get(button.getAttribute("data-quota")),
-        venue.machines.get(button.getAttribute("data-machine")), button,
-      ));
+      button.addEventListener("click", () => {
+        const quota = venue.quotas.get(button.getAttribute("data-quota"));
+        const target = quota?.group || venue.machines.get(button.getAttribute("data-machine"));
+        return this._openOverlay(venue, quota, target, button);
+      });
     });
   }
 
@@ -441,7 +450,10 @@ class LaundryReservationsCard extends HTMLElement {
     const data = result?.response;
     if (!Array.isArray(data?.slots)) throw new Error("No calendar response received");
     modal.from = data.from || modal.from;
-    modal.to = data.to || modal.to;
+    if (!modal.pooled || !modal.to || data.to >= modal.to) {
+      modal.to = data.to || modal.to;
+      modal.hasNext = modal.pooled && data.has_next === true;
+    }
     return data.slots;
   }
 
@@ -458,7 +470,7 @@ class LaundryReservationsCard extends HTMLElement {
     // The booking API takes provider calendar dates, not viewer-local instants.
     const dayKey = calendarDayKey(quota.timeZone || dateTimeSettings(this._hass).timeZone);
     const modal = {
-      machine, quotaId: quota.entityId, venueId: venue.id, entryId: venue.entryId, trigger,
+      machine, pooled: Boolean(quota.group), quotaId: quota.entityId, venueId: venue.id, entryId: venue.entryId, trigger,
       dayKey, today: dayKey(Date.now()),
       from: quota.window?.from, to: quota.window?.to, slots: [], loading: true,
     };
@@ -492,15 +504,27 @@ class LaundryReservationsCard extends HTMLElement {
 
   async _showDay(modal, day) {
     if (this._modal !== modal || modal.loading || this._busy || !day ||
-        day < this._minimumDay(modal) || (modal.to && day > modal.to)) return;
+        day < this._minimumDay(modal) || (modal.to && day > modal.to && !modal.hasNext)) return;
+    const previousDay = modal.day;
+    const previousSlots = modal.slots;
     modal.day = day;
     modal.slots = [];
     modal.error = undefined;
     modal.loading = true;
     this._syncOverlay();
     try {
-      modal.slots = this._forDay(modal, await this._fetchSlots(modal, day, 1), day);
+      const slots = await this._fetchSlots(modal, day, 1);
+      if (modal.pooled && modal.to && day > modal.to) {
+        modal.day = previousDay;
+        modal.slots = previousSlots;
+      } else {
+        modal.slots = this._forDay(modal, slots, day);
+      }
     } catch (err) {
+      if (modal.pooled && modal.to && day > modal.to) {
+        modal.day = previousDay;
+        modal.slots = previousSlots;
+      }
       modal.error = `Could not load slots: ${err?.message || err}`;
     } finally {
       modal.loading = false;
@@ -518,7 +542,10 @@ class LaundryReservationsCard extends HTMLElement {
     const locked = modal.loading || this._busy;
     const exhausted = this._venue()?.quotas.get(modal.quotaId)?.exhausted;
     const max = modal.to ? `max="${escape(modal.to)}"` : "";
-    const canAdvance = modal.to && modal.day < modal.to;
+    const canAdvance = modal.to && (modal.day < modal.to || modal.hasNext);
+    const windowNote = modal.to
+      ? `${modal.pooled ? "Calendar shown through" : "Bookable until"} ${escape(dates.calendarLabel(dayPoint(modal.to)))}`
+      : "Booking window unavailable";
     holder.innerHTML = `<style>${OVERLAY_CSS}</style>
       <button type="button" class="backdrop" tabindex="-1" aria-label="Close calendar" data-backdrop=""></button>
       <section class="panel" role="dialog" aria-modal="true" aria-label="${escape(modal.machine.name)}">
@@ -530,10 +557,10 @@ class LaundryReservationsCard extends HTMLElement {
             ${max} ${locked || !modal.to ? "disabled" : ""}></label>
           <button type="button" data-next="" aria-label="Next day" ${locked || !canAdvance ? "disabled" : ""}>›</button>
         </div>
-        <div class="note">${modal.to ? `Bookable until ${escape(dates.calendarLabel(dayPoint(modal.to)))}` : "Booking window unavailable"}</div>
+        <div class="note">${windowNote}</div>
         ${exhausted ? '<div class="note">No reservations left in this category — cancel one above to free a slot.</div>' : ""}
         ${modal.error ? `<div class="note error" role="alert">${escape(modal.error)}</div>` : ""}
-        ${modal.loading ? '<div class="note" role="status">Loading slots…</div>' : this._renderModalSlots(modal, locked || exhausted, dates)}
+        ${modal.loading ? '<div class="note" role="status">Loading slots…</div>' : this._renderModalSlots(modal, locked, exhausted, dates)}
       </section>`;
     const bind = (selector, callback) => holder.querySelector(selector)?.addEventListener("click", callback);
     holder.querySelector("button[data-close]")?.focus?.();
@@ -548,18 +575,27 @@ class LaundryReservationsCard extends HTMLElement {
     holder.querySelectorAll("button[data-book]").forEach((button) => {
       button.addEventListener("click", () => this._book(modal, button.getAttribute("data-start")));
     });
+    holder.querySelectorAll("button[data-cancel]").forEach((button) => {
+      button.addEventListener("click", () => this._cancel(button, modal));
+    });
   }
 
-  _renderModalSlots(modal, locked, dates) {
+  _renderModalSlots(modal, locked, exhausted, dates) {
     if (!modal.slots.length) return modal.error ? "" : '<div class="note">No turns are available for this day.</div>';
     return `<div class="slots">${modal.slots.map((slot) => {
       const past = Date.parse(slot.start) < Date.now();
-      const state = slot.mine ? "Yours" : slot.taken ? "Booked" : past ? "Past" : "Free";
+      const state = slot.mine ? "Yours" : slot.taken ? (modal.pooled ? "Unavailable" : "Booked") : past ? "Past" : "Free";
       const css = slot.mine ? "mine" : slot.taken || past ? "taken" : "free";
+      const time = `${this._escape(dates.clock(Date.parse(slot.start)))}–${this._escape(dates.clock(Date.parse(slot.end)))}`;
+      const label = `<span class="time">${time}</span><span class="slot-state">${state}</span>`;
+      if (modal.pooled && slot.mine && slot.reservation_id && Date.parse(slot.end) > Date.now()) {
+        return `<div class="slot mine cancelable">${label}
+          <button type="button" data-cancel="${this._escape(slot.reservation_id)}"
+            data-venue="${this._escape(modal.venueId)}" data-entry="${this._escape(modal.entryId)}"
+            aria-label="Cancel reservation at ${time}" ${locked ? "disabled" : ""}>Cancel</button></div>`;
+      }
       return `<button type="button" class="slot ${css}" data-book="" data-start="${this._escape(slot.start)}"
-        ${locked || slot.taken || slot.mine || past ? "disabled" : ""}>
-        <span class="time">${this._escape(dates.clock(Date.parse(slot.start)))}–${this._escape(dates.clock(Date.parse(slot.end)))}</span>
-        <span class="slot-state">${state}</span></button>`;
+        ${locked || exhausted || slot.taken || slot.mine || past ? "disabled" : ""}>${label}</button>`;
     }).join("")}</div>`;
   }
 
@@ -612,14 +648,17 @@ class LaundryReservationsCard extends HTMLElement {
     }
   }
 
-  async _cancel(button) {
+  async _cancel(button, modal) {
+    if (this._busy || (modal && this._modal !== modal)) return;
     const reservationId = button.getAttribute("data-cancel");
     const venueId = button.getAttribute("data-venue");
     const entryId = button.getAttribute("data-entry");
     this._busy = true;
     this._success = false;
     this._message = undefined;
+    if (modal) modal.error = undefined;
     this._render();
+    if (modal) this._syncOverlay();
     try {
       await this._hass.callService("laundry_hub", "cancel", {
         reservation_id: reservationId,
@@ -628,12 +667,22 @@ class LaundryReservationsCard extends HTMLElement {
       });
       this._success = true;
       this._message = "Reservation cancelled.";
+      if (modal && this._modal === modal) {
+        modal.slots = [];
+        try {
+          modal.slots = this._forDay(modal, await this._fetchSlots(modal, modal.day, 1), modal.day);
+        } catch (err) {
+          modal.error = `Reservation cancelled. Could not reload slots: ${err?.message || err}`;
+        }
+      }
     } catch (err) {
       this._message = `Cancelling failed: ${(err && err.message) || err}`;
+      if (modal) modal.error = this._message;
     } finally {
       this._busy = false;
       this._signature = null;
       this._render();
+      if (modal) this._syncOverlay();
     }
   }
 

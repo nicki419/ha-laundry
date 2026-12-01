@@ -1,7 +1,7 @@
 """Offline PayPerWash portal and Home Assistant contract tests."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +18,7 @@ from custom_components.laundry_hub.provider import (
     LaundryAuthError,
     LaundryBookingError,
     LaundryError,
+    LaundryNotFoundError,
     MachineKind,
     create_provider,
 )
@@ -284,7 +285,10 @@ async def test_portal_snapshot_reads_navigation_in_order_and_bounds_statement(mo
     snapshot = await provider.async_fetch_snapshot()
     assert snapshot.venues[0].id == VENUE
     assert snapshot.venues[0].name == CONFIG["terminal"]
-    assert not snapshot.machines and not snapshot.reservation_rules
+    assert not snapshot.machines
+    (rule,) = snapshot.reservation_rules
+    assert (rule.id, rule.label, rule.scope.value) == ("vask", "VASK", "venue")
+    assert rule.remaining is None and rule.limit is None and not rule.exhausted
     assert snapshot.reservations[0].machine_name == "VASK"
     assert snapshot.account.balance == Decimal("60.71")
     assert snapshot.history_prices and any(row.at.day == 4 for row in snapshot.history)
@@ -479,6 +483,42 @@ async def test_booking_pages_to_the_requested_week_before_resolving_slot(
     assert session.calls[-2][2]["__VIEWSTATE"] == "fixture-calendar-__viewstate"
 
 
+async def test_slots_pages_forward_and_clips_requested_dates(monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    next_week = re.sub(
+        r'(id="lbCalendarDag([0-6])"[^>]*>\w+<br>)\d+',
+        lambda match: match[1] + str(7 + int(match[2])),
+        fixture("calendar").replace(">Nov</span>", ">Dec</span>"),
+    ).replace('id="btCalendarNext"', 'id="btCalendarNext" disabled')
+    pager = f"{C}btCalendarNext"
+
+    class PagingSession(FakeSession):
+        async def post(self, url, *, data, **kwargs):
+            if data.get("__EVENTTARGET") == pager:
+                self.calls.append(("POST", url, data))
+                assert data["__VIEWSTATE"] == "fixture-calendar-__viewstate"
+                return self.response(CAL_PATH, next_week)
+            return await super().post(url, data=data, **kwargs)
+
+    session = PagingSession()
+    provider = create_provider("payperwash", CONFIG, session=session)
+    await provider.async_connect()
+    result = await provider.async_slots("vask", date(2026, 12, 6), 2, venue_id=VENUE)
+    assert (result["from"], result["to"], result["has_next"]) == ("2026-11-30", "2026-12-13", False)
+    assert [turn["start"][:10] for turn in result["slots"]] == ["2026-12-06"] * 4 + [
+        "2026-12-07"
+    ] * 4
+    assert [call[2]["__EVENTTARGET"] for call in session.calls[3:]] == [
+        "ctl00$LinkBooking",
+        pager,
+        "ctl00$LinkMain",
+    ]
+    with pytest.raises(LaundryNotFoundError, match="group not found"):
+        await provider.async_slots("dryer", date(2026, 12, 6), venue_id=VENUE)
+
+
 async def test_disabled_portal_slot_is_never_posted(monkeypatch):
     from custom_components.laundry_hub.providers import payperwash
 
@@ -554,11 +594,38 @@ async def test_group_services_refresh_availability_and_reservations(hass, monkey
         "sensor", DOMAIN, f"{entry.entry_id}_{VENUE}_next_booking"
     )
     assert hass.states.get(sensor).attributes["groups"][0]["slots"][4]["free"] is True
+
+    async def slots(*, has_next=True):
+        data = await hass.services.async_call(
+            DOMAIN,
+            "slots",
+            {"machine_id": "vask", "venue_id": VENUE, "date": "2026-12-01"},
+            blocking=True,
+            return_response=True,
+        )
+        assert data["machine_id"] == "vask" and data["machine_name"] == "VASK"
+        assert (data["from"], data["to"], data["has_next"]) == (
+            "2026-11-30",
+            "2026-12-06",
+            has_next,
+        )
+        assert len(data["slots"]) == 4
+        return data["slots"]
+
+    free = {
+        "start": BOOK_START.isoformat(),
+        "end": "2026-12-01T11:00:00+01:00",
+        "taken": False,
+        "mine": False,
+    }
+    first, second, *_ = await slots()
+    assert first == free
+    assert second["taken"] and not second["mine"]
     response = await hass.services.async_call(
         DOMAIN,
         "book",
         {
-            "machine_id": "VASK",
+            "machine_id": "vask",
             "venue_id": VENUE,
             "start": BOOK_START.isoformat(),
         },
@@ -569,6 +636,12 @@ async def test_group_services_refresh_availability_and_reservations(hass, monkey
     attrs = hass.states.get(sensor).attributes
     assert attrs["groups"][0]["slots"][4]["free"] is False
     assert any(r["id"] == TEST_ID and r["can_cancel"] for r in attrs["bookings"])
+    assert (await slots(has_next=False))[0] == {
+        **free,
+        "taken": True,
+        "mine": True,
+        "reservation_id": TEST_ID,
+    }
     await hass.services.async_call(
         DOMAIN,
         "cancel",
@@ -585,6 +658,7 @@ async def test_group_services_refresh_availability_and_reservations(hass, monkey
     attrs = hass.states.get(sensor).attributes
     assert attrs["groups"][0]["slots"][4]["free"] is True
     assert [r["id"] for r in attrs["bookings"]] == [f"{VENUE}:VASK:2026-12-13T07:00"]
+    assert (await slots())[0] == free
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -641,7 +715,15 @@ async def test_registered_config_flow_and_group_entities(hass, monkeypatch):
         "calendar",
         "refresh",
         "cancel_next_booking",
+        "vask_reservations_left",
     }
+    quota_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_{VENUE}_vask_reservations_left"
+    )
+    quota = hass.states.get(quota_id)
+    assert quota.state == "unknown"
+    assert quota.attributes["booking_group_id"] == "vask"
+    assert quota.attributes["booking_timezone"] == "Europe/Copenhagen"
     next_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_{VENUE}_next_booking"
     )

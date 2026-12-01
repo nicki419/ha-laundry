@@ -55,11 +55,9 @@ def test_first_section_is_one_tabs_card_with_pinned_venue_cards() -> None:
     assert [card["type"] for card in odense["cards"]] == [
         "custom:laundry-balance-card-v1",
         "custom:laundry-reservations-card-v1",
-        "custom:laundry-availability-card-v1",
     ]
     assert all(card["venue"] == "afd51_bystaevnevej_25_27" for card in odense["cards"])
     assert not odense["cards"][1].get("read_only")
-    assert not odense["cards"][2].get("read_only")
 
 
 def test_readme_recreates_the_first_section_card_exactly() -> None:

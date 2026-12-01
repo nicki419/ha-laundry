@@ -266,6 +266,77 @@ test("upcoming reservations are listed with a cancel button", () => {
 
 const copenhagen = { config: { time_zone: "Europe/Copenhagen" }, locale: { language: "en-GB" } };
 
+test("Odense books the pooled VASK group from the shared popup and cancels in both places", async () => {
+  const venue = "afd51_bystaevnevej_25_27";
+  const attrs = { provider: "payperwash", entry_id: "odense", venue_id: venue };
+  const start = "2026-12-01T07:00:00+01:00";
+  const end = "2026-12-01T11:00:00+01:00";
+  const id = `${venue}:VASK:2026-12-01T07:00`;
+  const bookings = [{ id, machine: "VASK", start, end, can_cancel: true }];
+  const states = { ...baseStates(),
+    [`sensor.${venue}_next_booking`]: { state: start, attributes: { ...attrs, bookings } },
+    [`sensor.${venue}_vask_reservations_left`]: { state: "unknown", attributes: {
+      ...attrs, category: "VASK", scope: "venue", enabled: true, exhausted: false,
+      machine_ids: [], booking_group_id: "vask", booking_timezone: "Europe/Copenhagen",
+    } },
+  };
+  let booked = true;
+  const { card, calls, document, open } = renderCard(states, { venue }, (service, data) => {
+    if (service === "cancel") booked = false;
+    if (service === "book") booked = true;
+    if (service === "slots") return { response: {
+      from: "2026-12-01", to: "2026-12-06", has_next: true,
+      slots: [
+        { start, end, taken: booked, mine: booked, ...(booked ? { reservation_id: id } : {}) },
+        { start: end, end: "2026-12-01T15:00:00+01:00", taken: true, mine: false },
+      ],
+    } };
+  }, copenhagen, "2026-12-01T01:00:00Z");
+  const html = card.shadowRoot.innerHTML;
+  assert.equal(card.shadowRoot.querySelectorAll("button[data-machine]").length, 1);
+  assert.doesNotMatch(html, /data-book=|reservations left|<select\b|No machines are assigned/);
+  await open("vask");
+  const [overlay] = document.body.children;
+  assert.match(overlay.innerHTML, /role="dialog"[^>]*aria-label="VASK"/);
+  assert.match(overlay.innerHTML, /Yours/);
+  assert.match(overlay.innerHTML, /class="slot-state">Unavailable/);
+  await overlay.querySelector("button[data-cancel]").fire("click");
+  assert.match(overlay.innerHTML, /Free/);
+  await overlay.querySelector("button[data-book]").fire("click");
+  assert.equal(document.body.children.length, 0);
+  assert.match(card.shadowRoot.innerHTML, /Reserved VASK/);
+  await card.shadowRoot.querySelector("button[data-cancel]").fire("click");
+  const group = { machine_id: "vask", venue_id: venue, entry_id: "odense" };
+  const cancel = { reservation_id: id, venue_id: venue, entry_id: "odense" };
+  assert.deepEqual(calls.filter(({ service }) => service === "book").map(({ data }) => ({ ...data })), [{ ...group, start }]);
+  assert.deepEqual(calls.filter(({ service }) => service === "cancel").map(({ data }) => ({ ...data })), [cancel, cancel]);
+  assert.ok(calls.filter(({ service }) => service === "slots").every(({ data }) =>
+    data.machine_id === group.machine_id && data.venue_id === venue && data.entry_id === group.entry_id));
+});
+
+test("Odense's popup can advance past the first portal week and stops at the last page", async () => {
+  const venue = "afd51_bystaevnevej_25_27";
+  const states = { [`sensor.${venue}_vask_reservations_left`]: { state: "unknown", attributes: {
+    provider: "payperwash", entry_id: "odense", venue_id: venue, category: "VASK",
+    machine_ids: [], booking_group_id: "vask", booking_timezone: "Europe/Copenhagen",
+  } } };
+  const { calls, document, open } = renderCard(states, { venue }, (_service, data) => ({ response: {
+    from: "2026-11-30", to: data.date === "2026-12-06" ? "2026-12-06" : "2026-12-07",
+    has_next: data.date !== "2026-12-08",
+    slots: data.date === "2026-12-08" ? [] : [turn(`${data.date}T15:00:00+01:00`)],
+  } }), copenhagen, "2026-12-06T12:00:00Z");
+  await open("vask");
+  const [overlay] = document.body.children;
+  assert.doesNotMatch(overlay.querySelector("button[data-next]")._tag, /disabled/);
+  await overlay.querySelector("button[data-next]").fire("click");
+  assert.match(overlay.innerHTML, /type="date" value="2026-12-07"/);
+  await overlay.querySelector("button[data-next]").fire("click");
+  assert.deepEqual(calls.map(({ data }) => data.date), ["2026-12-06", "2026-12-07", "2026-12-08"]);
+  assert.match(overlay.innerHTML, /type="date" value="2026-12-07"/);
+  assert.match(overlay.querySelector("button[data-next]")._tag, /disabled/);
+  assert.match(overlay.innerHTML, /class="slot-state">Free/);
+});
+
 test("a read-only venue shows only upcoming bookings, never action controls or machine sections", () => {
   const venue = "afd51_bystaevnevej_25_27";
   const id = `sensor.${venue}_next_booking`;

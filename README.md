@@ -98,9 +98,6 @@ tabs:
         entity: sensor.afd51_bystaevnevej_25_27_next_booking
       - type: custom:laundry-reservations-card-v1
         venue: afd51_bystaevnevej_25_27
-      - type: custom:laundry-availability-card-v1
-        venue: afd51_bystaevnevej_25_27
-        entity: sensor.afd51_bystaevnevej_25_27_next_booking
 ```
 
 `default_tab` accepts the tab name or a zero-based index. A remembered tab wins
@@ -112,11 +109,12 @@ The balance card accepts `venue`, `entity` (balance or next-booking sensor), or
 matching balance sensor and shows only runs in Home Assistant’s current calendar
 month from the up-to-30 runs the provider publishes. There is no month selector;
 `history_periods` are statement totals, not additional runs. In Odense, select
-**Book** on a free slot in the availability card or **Cancel** next to one of
-your reservations. The portal enforces its own booking limits; the card shows
-its refusal message. “Taken” means not bookable in the portal, not necessarily
-occupied. To hide booking or cancellation controls, set `read_only: true` on
-the corresponding card.
+**VASK** on the Reservations card, then choose a free slot in the popup.
+Cancel your booking from the popup or the upcoming list. The portal does not
+report a remaining booking count; it enforces its own limit and the card shows
+its refusal message. An unavailable slot is not necessarily occupied. To hide
+booking and cancellation controls, set `read_only: true` on the Reservations
+card.
 
 ### Personal laundry history (e-vaskeri)
 
@@ -243,10 +241,10 @@ data:
   duration: 120           # minutes, optional
 response_variable: booking
 
-# Browse a machine's calendar (read-only; supported providers only)
+# Browse a machine or pooled group's calendar (read-only; supported providers only)
 service: laundry_hub.slots
 data:
-  machine_id: vask_2
+  machine_id: vask_2      # or vask for Odense's VASK pool
   venue_id: nordre_alle_12
   date: "2026-12-15"     # local date at the laundry
   days: 1                # optional, 1–14 inclusive
