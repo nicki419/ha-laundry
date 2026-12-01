@@ -1,0 +1,61 @@
+{
+  "Sections": [
+    {
+      "Name": "Messages1",
+      "Title": "i går, 29.  november kl. 18:54",
+      "Description": [
+        ""
+      ],
+      "Collapsed": false,
+      "Rows": [
+        {
+          "Columns2": {
+            "Cells": [
+              "Færdig"
+            ],
+            "Type": 11
+          }
+        },
+        {
+          "Columns2": {
+            "Cells": [
+              "🏁 Vaskemaskine 2, Testvej 1 er færdig"
+            ],
+            "Type": 12
+          }
+        }
+      ]
+    },
+    {
+      "Name": "Messages2",
+      "Title": "fredag, 25.  september kl. 09:55",
+      "Description": [
+        ""
+      ],
+      "Collapsed": false,
+      "Rows": [
+        {
+          "Columns2": {
+            "Cells": [
+              "🏁 Tørretumbler 3 & 4, Testvej 1 er færdig"
+            ],
+            "Type": 12
+          }
+        }
+      ]
+    },
+    {
+      "Name": "Messages3",
+      "Title": "",
+      "Description": [
+        ""
+      ],
+      "Collapsed": false,
+      "Rows": []
+    }
+  ],
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Tick": "1006"
+}

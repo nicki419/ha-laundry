@@ -1,0 +1,226 @@
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>
+	ELS Boka Direkt
+</title><meta http-equiv="X-UA-Compatible" content="IE=Edge" />
+    <script src='/PPW0160/Script/jquery-1.6.4.min.js' type="text/javascript"></script>
+    <meta http-equiv="Content-Type" content="text/html; charset=windows-1252" /><meta content="R-CARD M5 Webbokning för ELS (ELS Boka Direkt)" name="description" /><link href="../styles.css" type="text/css" rel="stylesheet" />
+    <script type="text/javascript">
+        $(document).ready(function () {
+            var messagediv = $('div[id$="PanelMessage"]');
+            messagediv.hide();
+
+            var message = $('span[id$="MessageText"]');
+
+            var msgImg = $('img[id$="MessageImg"]');
+
+            if (message.text().length > 0) {
+                var msgType = $('input[id$="MessageType"]');
+                if (msgType.val() == 'ERROR') {
+                    msgImg.attr('src', '/PPW0160/'  +  'grafik/error.png');
+                } else if (msgType.val() == 'OK') {
+                    msgImg.attr('src', '/PPW0160/' + 'grafik/Ok32.png');
+                }
+                else if(msgType.val() == 'INFO') {
+                    msgImg.attr('src', '/PPW0160/' + 'grafik/information.png');
+                }
+                else if(msgType.val() == 'WARN') {
+                    msgImg.attr('src', '/PPW0160/' + 'grafik/warning.png');
+                }
+                messagediv.show('fast');
+            }
+
+        });
+    </script>
+
+    <script type="text/javascript">
+        $(document).ready(function () {
+            var status = $('div[id$="status"]');
+            status.each(function (index, val) {
+
+                if (val.id.indexOf("_status") > -1 && $(val).find(":hidden").val() == "false") {
+                    $(val).hide("fast");
+                    $("#" + val.id.replace("status", "divexpand")).click(open);
+                    $("#" + val.id.replace("status", "openimg")).attr("src", "../grafik/opener_opened.png");
+                }
+                else {
+                    $(val).show();
+                    $("#" + val.id.replace("status", "divexpand")).click(close);
+                }
+
+            });
+        });
+
+
+        function open() {
+            $("#" + this.id.replace("divexpand", "status")).show("fast");
+            $("#" + this.id.replace("divexpand", "openimg")).attr("src", "../grafik/opener_closed.png");
+            $(this).unbind('click');
+            $(this).click(close);
+        }
+        function close() {
+            $("#" + this.id.replace("divexpand", "status")).hide("fast");
+            $("#" + this.id.replace("divexpand", "openimg")).attr("src", "../grafik/opener_opened.png");
+            $(this).unbind('click');
+            $(this).click(open);
+        }
+
+    </script>
+</head>
+<body>
+    <form method="post" action="./BookingMain.aspx" id="form1">
+<div class="aspNetHidden">
+<input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" />
+<input type="hidden" name="__EVENTARGUMENT" id="__EVENTARGUMENT" value="" />
+<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="fixture-bookings-__viewstate" />
+</div>
+
+<script type="text/javascript">
+//<![CDATA[
+var theForm = document.forms['form1'];
+if (!theForm) {
+    theForm = document.form1;
+}
+function __doPostBack(eventTarget, eventArgument) {
+    if (!theForm.onsubmit || (theForm.onsubmit() != false)) {
+        theForm.__EVENTTARGET.value = eventTarget;
+        theForm.__EVENTARGUMENT.value = eventArgument;
+        theForm.submit();
+    }
+}
+//]]>
+</script>
+
+
+<div class="aspNetHidden">
+
+	<input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="F073D128" />
+	<input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="fixture-bookings-__eventvalidation" />
+</div>
+    <div style="border: 1px solid #808080; min-height: 470px; width: 772px; margin-left: auto; -moz-border-radius: 5px; border-radius: 5px;
+        margin-right: auto">
+        <table style="background-color: #fff" cellspacing="6" cellpadding="0" width="680"
+            align="center" border="0">
+            <tr>
+                <td colspan="2">
+                    <img src='/PPW0160/grafik/logo.jpg'>
+                </td>
+            </tr>
+            <tr>
+                <td colspan="2">
+                    <div align="right">
+                        <span id="lbTid" class="ELS_S" style="color:#000000;">Mandag 30 Nov 22:55</span>
+                    </div>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <div class="buttons" style="float:left" >
+                          <a id="LinkButtonEls" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkButtonEls&#39;,&#39;&#39;)">
+                                <img src="/PPW0160/grafik/terminal.png" alt=""/>
+                                Panel</a>
+                        <a id="LinkButtonInformation" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkButtonInformation&#39;,&#39;&#39;)">
+                                <img src="/PPW0160/grafik/information.png" alt=""/>
+                               Info </a>
+
+                        <a id="LinkMain" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkMain&#39;,&#39;&#39;)" style="min-width:75px;border:2px solid #9CF;cursor:default;">
+                                <img src="/PPW0160/grafik/person.png" alt="" />
+                                Min side</a>
+
+                        <a id="LinkBooking" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkBooking&#39;,&#39;&#39;)" style="min-width: 75px">
+                                <img src="/PPW0160/grafik/calendar.png" alt=""/>
+                                Bestille</a>
+
+                        <a id="LinkStatus" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkStatus&#39;,&#39;&#39;)" style="min-width: 75px">
+                            <img  src="/PPW0160/grafik/status.png" alt=""/>
+                                Status</a>
+
+                        <a id="LinkBalance" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkBalance&#39;,&#39;&#39;)" style="min-width: 75px">
+                                <img src="/PPW0160/grafik/balance.png" alt=""/>
+                                Saldo</a>
+
+                        <a id="LinkSettings" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkSettings&#39;,&#39;&#39;)" style="min-width: 75px">
+                                <img src="/PPW0160/grafik/settings.png" alt=""/>
+                                Indstillinger</a>
+
+                    </div>
+
+                    <div class="buttons" style="text-align: right; margin-bottom:10px">
+                            <a id="LinkLogOut" class="regular" href="javascript:__doPostBack(&#39;ctl00$LinkLogOut&#39;,&#39;&#39;)" style="min-width: 75px">
+                                 <img src="/PPW0160/grafik/unlock.png" alt=""/>
+                                 Log ud</a>
+                    </div>
+                </td>
+            </tr>
+            <tr>
+                <td colspan="2">
+                <div id="PanelMessage" class="panel">
+
+                    <div  style="margin-top: 1px;float:left; margin-right: 5px; margin-left: 5px">
+                        <img id="MessageImg" src="../grafik/error.png" align="bottom" style="height:20px;width:20px;" />
+                    </div>
+                    <div  style="margin-top: 5px">
+                        <span id="MessageText"></span>
+                    </div>
+
+                    <input type="hidden" name="ctl00$MessageType" id="MessageType" value="ERROR" />
+
+</div>
+                </td>
+
+            </tr>
+            <tr>
+                <td colspan="2">
+
+
+    <div class="panel">
+        <div id="divexpand" style="cursor: pointer">
+            <div style="height: 20px; margin-left: 5px; margin-top: 5px;">
+                <div style="float: left">
+                    <img src="../grafik/calendar.png" alt="" width="20px" height="20px" /></div>
+                <div style="float: left; margin-left:5px">
+                    <span id="lbBokningarRubrik" style="color:#000000;">Dine nuværende bestillinger ( 1 )</span>
+                </div>
+                <div id="imgExpand" style="text-align: right">
+                    <img src="../grafik/opener_closed.png" id="openimg" />
+                </div>
+            </div>
+        </div>
+        <div id="status" style="">
+            <div style="height: 5px">
+                <input type="hidden" name="ctl00$ContentPlaceHolder1$ShowExpand" id="ShowExpand" value="true" />
+            </div>
+
+            <div style="margin-left: 20px;min-height: 100px">
+                <table class="ELS_S" cellspacing="3" cellpadding="0" id="DataGridBookings" style="color:#000000;border-width:0px;">
+	<tr style="background-color:#EFF3FB;">
+		<td style="width:150px;">Søndag 13 Dec</td><td style="width:150px;">VASK</td><td>07:00</td><td>-</td><td style="width:55px;">11:00</td><td><input type="submit" name="ctl00$ContentPlaceHolder1$DataGridBookings$ctl02$ctl00" value="Afbestille" /></td>
+	</tr>
+</table>
+
+            </div>
+        </div>
+    </div>
+
+
+
+
+
+
+
+
+                </td>
+            </tr>
+        </table>
+    </div>
+    <div align="center">
+        <span id="lbCopyright" style="font-family:Arial;"></span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+        <span id="lbVersion" style="font-family:Arial;">Version 1.5.1 Copyright Electrolux Professional AB</span>
+    </div>
+    <div align="center">
+        <a id="QrCode" href="../QrCode.aspx">Klik her for at anvende app</a>
+    </div>
+    </form>
+</body>
+</html>

@@ -11,7 +11,7 @@
       },
       "credentials": {
         "title": "{provider} credentials",
-        "description": "The same login you use in the vendor's app.",
+        "description": "The same login you use in the vendor's app or portal.",
         "data": {
           "base_url": "Server address",
           "system_name": "System name",
@@ -19,6 +19,7 @@
           "password": "Password",
           "session": "Session id",
           "language": "Language",
+          "terminal": "Terminal label or one-based index",
           "timezone": "Venue timezone"
         }
       },
@@ -34,6 +35,9 @@
         "title": "Sign in again",
         "description": "The provider rejected the stored credentials.",
         "data": {
+          "base_url": "Server address",
+          "terminal": "Terminal label or one-based index",
+          "timezone": "Venue timezone",
           "username": "Username",
           "password": "Password"
         }
@@ -124,6 +128,17 @@
         "entry_id": {"name": "Account", "description": "Which Laundry Hub account to use."},
         "reservation_id": {"name": "Reservation", "description": "Reservation id."},
         "venue_id": {"name": "Laundry room", "description": "Laundry room id."}
+      }
+    },
+    "slots": {
+      "name": "Browse machine slots",
+      "description": "Read a machine's booking calendar without reserving a turn.",
+      "fields": {
+        "entry_id": {"name": "Account", "description": "Which Laundry Hub account to use."},
+        "machine_id": {"name": "Machine", "description": "Machine id from the sensor attributes."},
+        "venue_id": {"name": "Laundry room", "description": "Laundry room id."},
+        "date": {"name": "Date", "description": "First date to fetch, in the laundry's local calendar."},
+        "days": {"name": "Days", "description": "Number of calendar days to fetch (1–14)."}
       }
     },
     "refresh": {

@@ -19,10 +19,12 @@ transport's retry loop.
 | 3 | Request pacer (token bucket) | `transport.py:318` (`RequestPacer.acquire`), used by `transport.py:429` (`HttpTransport.async_request`) | every upstream host | sustained **60 req/min**, burst **20**, at most **2** requests in flight; env `LAUNDRY_HUB_REQUESTS_PER_MINUTE` / `…_REQUEST_BURST` / `…_MAX_CONCURRENCY` | per **upstream host**, process-wide — two entries that share a vendor host share one bucket |
 | 4 | Retry/backoff loop | `transport.py:429`, delay from `transport.py:412` (`backoff_delay`) | any upstream | up to **2 retries** per request; 2 s → 4 s exponential, capped at 60 s, `Retry-After` honoured (cap 900 s), floor 1 s | per request |
 | 5 | Per-booking reservation reads | `providers/rco_vision.py:508` (`_fetch_reservations`) | `GetBookUserBookingCount`, then `GetBookUserBookings` once per booking | inside each poll | per poll, per venue |
-| 6 | Kombine snapshot reads | `providers/kombine_flex.py:337` | `Location/Live4` + `User/Bookings3` | inside each poll | per poll |
+| 6 | Kombine snapshot reads | `providers/kombine_flex.py:428` (`async_fetch_snapshot`) → `_get` at `kombine_flex.py:298` | `Location/Live5` + `User/Bookings5` | inside each poll | per poll |
 | 7 | RCO snapshot reads | `providers/rco_vision.py:365` | `GetSystemDate`, `GetUserBalance`, `GetUserData`, then `ConnectToUnit` + `GetMachineGroups` (+ the booking reads above) per venue | inside each poll | per poll |
 | 8 | Booking action burst | `providers/rco_vision.py:548` (`async_book`) → snapshot + `SetBookMachineGroup` **or** `GetBookingCalendarDays` + `SetBookPass`, then the coordinator's `async_request_refresh` | vendor API | user-initiated, not periodic | per user action, paced by #3 |
 | 9 | Lovelace card ticker | `www/laundry-hub-card.js:118` | none — re-renders the countdown locally | 1 s | per browser tab |
+| 10 | PayPerWash snapshot navigation | `providers/payperwash.py:198` (`_fetch_snapshot`) → `providers/payperwash_portal.py:465` (`PortalClient._request`) | `BookingMain.aspx`, `LoadBalance.aspx` (+ up to 5 statement pages), `BookingCalendar.aspx` | inside each poll; each page may cost one extra request per redirect | per poll |
+| 11 | PayPerWash login + postbacks | `payperwash_portal.py:519` (`connect`), `_postback` at `:541` | `Default.aspx`, `TerminalSelector.aspx`, `Portal.aspx` | session open (once per poll failure) and on user actions | per config entry / per user action |
 
 Loop 9 is listed for completeness: it is a UI repaint of cached state and sends
 no request. There is no websocket reconnect loop in this repository — the
@@ -53,6 +55,11 @@ enforces it client-side:
 * **HTTP semantics used when the vendor does answer with an error status:**
   `429` = slow down, `403` = block page/WAF, `502`/`503`/`504` = transient.
   `Retry-After` is honoured in both its delta-seconds and HTTP-date forms.
+  A `5xx` is **not** replayed by default, because these vendors mint
+  single-use booking tokens and a replay could book twice; it is logged at
+  warn level, the bucket is parked for the backoff delay, and the poll
+  interval supplies the retry. `LAUNDRY_HUB_RETRY_SERVER_ERRORS=1` opts into
+  transport-level 5xx retries for a read-only deployment.
   Any rate limit an operator discovers in practice is entered as
   `LAUNDRY_HUB_REQUESTS_PER_MINUTE` without a code change.
 
@@ -64,6 +71,10 @@ Prices per poll (every request costs one token):
 * RCO: `3` fixed (`GetSystemDate`, `GetUserBalance`, `GetUserData`) plus, per
   venue, `ConnectToUnit` + `GetMachineGroups` + `GetBookUserBookingCount` +
   one `GetBookUserBookings` per booking → **3 + V·(3 + B)**.
+* PayPerWash: a WebForms portal, so each "read" is a page postback:
+  `BookingMain.aspx` + `LoadBalance.aspx` + up to `5` statement pages +
+  `BookingCalendar.aspx` → **8**, plus one request per redirect the portal
+  follows (normally zero, at most six per navigation).
 
 Current deployment: one Home Assistant instance, one or two config entries
 (one account each), two venues, at most four bookings per venue.
@@ -72,6 +83,7 @@ Current deployment: one Home Assistant instance, one or two config entries
 |---|---|---|---|---|---|
 | Kombine | 0.5 | 2–3 | **1.5** | 2.5 % | safe |
 | RCO | 0.5 | 17 | **8.5** | 14 % | safe |
+| PayPerWash | 0.5 | 8 (13 with a redirect each) | **4** (6.5) | 7 % (11 %) | safe |
 
 Scaling the RCO entry (worst case, `B = 4`):
 
@@ -114,12 +126,14 @@ is per process rather than a constant.
 ## 4. What was changed
 
 `custom_components/laundry_hub/transport.py` (new, no Home Assistant imports)
-is now the only path to the network for both providers:
+is now the only path to the network for all three providers — Kombine, RCO and
+the PayPerWash WebForms portal:
 
 * **Configurable budget and concurrency** — token bucket per upstream host,
   process-wide, plus a per-host cap on requests in flight (default 2). Polls,
-  logins, booking calls and retries all draw from it, so a booking cannot
-  outrun the poll budget.
+  logins, page postbacks, booking calls and retries all draw from it, so a
+  booking cannot outrun the poll budget and a portal navigation cannot slip
+  past it.
 * **Configurable intervals** — `scan_interval` (options flow),
   `requests_per_minute` and `request_timeout` (options flow), plus
   environment overrides for the whole installation.
@@ -131,13 +145,21 @@ is now the only path to the network for both providers:
   accounts do not share one tick. The initial refresh at setup is still
   immediate (Home Assistant convention); that one burst is what the shared
   bucket paces, so even a cold start never sends a herd to the vendor.
-* **Backoff** — `429`/`403` raise `LaundryRateLimitedError`, `502/503/504` are
-  retried, both with exponential backoff (`2 s · 2^n`, jittered ±25 %, capped at
-  60 s), `Retry-After` honoured (capped at 900 s), and a 1 s floor so a broken
+* **Backoff** — `429`/`403` raise `LaundryRateLimitedError`; both use
+  exponential backoff (`2 s · 2^n`, jittered ±25 %, capped at 60 s),
+  `Retry-After` honoured (capped at 900 s), and a 1 s floor so a broken
   upstream can never be tight-looped. A rate limit parks the shared bucket for
-  the computed delay; the coordinator also stretches
-  `update_interval` (warn log, capped at `MAX_SCAN_INTERVAL` = 1 h) and returns
-  to the configured interval on the next success.
+  the computed delay; the coordinator also stretches `update_interval` (warn
+  log, capped at `MAX_SCAN_INTERVAL` = 1 h) and returns to the configured
+  interval on the next success.
+* **5xx is not replayed** — a booking postback token is good exactly once, so a
+  `502/503/504` is logged at warn, parks the bucket for the backoff delay and
+  is handed back to the provider (which raises `LaundryConnectionError`, and
+  the poll interval supplies the retry). `LAUNDRY_HUB_RETRY_SERVER_ERRORS=1`
+  opts in when the deployment is read-only.
+* **Portal 403 vs block page** — `HttpTransport` takes the set of statuses that
+  mean "blocked". The portal passes an empty set, because a 403 there is an
+  expired session (`LaundryAuthError`), not a WAF.
 * **30 s minimum interval** — `MIN_SCAN_INTERVAL` raised from 15 s to 30 s and
   the default from 60 s to 120 s.
 
@@ -153,6 +175,7 @@ is now the only path to the network for both providers:
 | — | `LAUNDRY_HUB_MAX_RETRIES` | 2 | 0–5 |
 | — | `LAUNDRY_HUB_POLL_JITTER` | 0.10 | 0–0.5 |
 | — | `LAUNDRY_HUB_HTTP_PACING` | on | on/off |
+| — | `LAUNDRY_HUB_RETRY_SERVER_ERRORS` | off | on/off |
 
 An option set in the UI is the per-entry value; an environment variable wins
 over it, so an operator can tighten a whole installation without editing every
@@ -164,21 +187,31 @@ the test-suite and local debugging only.
 | Upstream answer | Behaviour |
 |---|---|
 | `429`, `403` | warn log, exponential backoff honouring `Retry-After`, retried up to `max_retries`; then `LaundryRateLimitedError` → coordinator warn log + stretched interval. The last snapshot stays in the coordinator; entities report unavailable until a poll succeeds again. |
-| `502`, `503`, `504` | warn log, retried with backoff; then `LaundryConnectionError` → normal `UpdateFailed` retry at the configured interval |
+| `502`, `503`, `504` | warn log, bucket parked for the backoff delay, **not replayed**; the provider raises `LaundryConnectionError` → `UpdateFailed` and the configured poll interval supplies the retry. `LAUNDRY_HUB_RETRY_SERVER_ERRORS=1` retries inside the transport instead. |
+| Portal `403` | PayPerWash only: mapped to `LaundryAuthError`, triggering one transparent re-login (never counted as a block). |
 | Other `4xx` | `LaundryConnectionError`, no retry (a 404/400 will not get better) |
 | Timeout / DNS / TLS | `LaundryConnectionError`, no retry inside the transport |
 | Empty body / bad JSON / bad XML | `LaundryConnectionError`, no retry |
 
-No path logs at debug-only while failing, and no path retries without a delay
-of at least one second.
+No path logs at debug-only while failing, and no transport-level retry happens
+without a delay of at least one second. The one exception is Kombine's own
+account-read loop (two attempts, 0.5 s and 1.5 s) which exists for the vendor's
+empty-200 quirk; it is skipped entirely for session-override and booking calls,
+so a mutation is never replayed.
 
 ## 6. Tests
 
 * `tests/test_transport.py` — Retry-After parsing (seconds and HTTP-date),
-  exponential backoff and its cap, jitter bounds, 429/403/503 handling, the
-  minimum-delay floor, burst vs. pacing behaviour, shared per-host buckets,
-  settings clamping and env precedence, and both providers mapping 429/403 to
-  `LaundryRateLimitedError` (with an injected clock, no real sleeps).
+  exponential backoff and its cap, jitter bounds, 429/403 handling, the
+  minimum-delay floor, 5xx being surfaced instead of replayed (and opt-in
+  replay), burst vs. pacing behaviour, shared per-host buckets, settings
+  clamping and env precedence, the PayPerWash portal drawing from the same
+  bucket (429 → rate limit with backoff, 403 → auth error), and the JSON
+  providers mapping 429/403 to `LaundryRateLimitedError` (all with an injected
+  clock, no real sleeps).
+* `tests/test_kombine_flex.py` — a booking postback that answers 5xx is not
+  replayed and its single-use token never reaches a log line; account reads do
+  still retry once.
 * `tests/test_coordinator_limits.py` — interval defaults/clamping, env
   override, start-up stagger, jitter band, rate-limit backoff (with and without
   `Retry-After`, capped), recovery after the vendor answers again, and a 429

@@ -1,0 +1,16 @@
+{
+  "AppId": {
+    "Android": "dk.nortec.elaundry"
+  },
+  "AppName": "e-vaskeri",
+  "Language": "da",
+  "Languages": [
+    "da",
+    "en"
+  ],
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Session": "anon-session-2",
+  "Tick": "1001"
+}

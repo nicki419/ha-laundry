@@ -1,0 +1,72 @@
+# Laundry view template for the Overview dashboard (storage mode).
+# Section 0 contains both laundromats; the existing history graph and test
+# controls below it are unchanged. This file does not update a live dashboard.
+
+title: Laundry
+path: laundry
+icon: mdi:washing-machine
+type: sections
+max_columns: 3
+sections:
+- type: grid
+  cards:
+  - type: custom:laundry-tabs-card
+    title: Laundry rooms
+    default_tab: Sønderborg
+    tabs:
+      - name: Sønderborg
+        cards:
+          - type: custom:laundry-balance-card-v1
+            venue: ryttervaenget_28
+            entity: sensor.ryttervaenget_28_next_booking
+          - type: custom:laundry-hub-card-v2
+            venue: ryttervaenget_28
+            title: Ryttervænget 28
+            alerts:
+              - entity: binary_sensor.laundry_water_leak
+                label: Water leak
+                icon: mdi:water-alert
+              - entity: sensor.vask_1_door_open_too_long
+                machine: vask_1
+                label: Door open
+                icon: mdi:door-open
+          - type: custom:laundry-reservations-card-v1
+            venue: ryttervaenget_28
+          - type: custom:laundry-history-card-v1
+            entity: sensor.ryttervaenget_28_next_booking
+      - name: Odense
+        cards:
+          - type: custom:laundry-balance-card-v1
+            venue: afd51_bystaevnevej_25_27
+            entity: sensor.afd51_bystaevnevej_25_27_next_booking
+          - type: custom:laundry-reservations-card-v1
+            venue: afd51_bystaevnevej_25_27
+- type: grid
+  cards:
+  - type: heading
+    heading: History
+    heading_style: title
+    icon: mdi:chart-timeline-variant
+  - type: history-graph
+    title: Last 24 hours
+    hours_to_show: 24
+    entities:
+    - entity: sensor.laundry_wash_1_status
+    - entity: sensor.laundry_wash_1_power
+    - entity: sensor.laundry_wash_1_remaining_time
+- type: grid
+  cards:
+  - type: heading
+    heading: Test controls
+    heading_style: title
+    icon: mdi:cog-play
+  - type: markdown
+    content: Mock entities for testing. The helpers below drive the cards above; see `packages/laundry_mocks.yaml` on the HA box.
+  - type: entities
+    entities:
+    - input_select.laundry_test_status
+    - input_number.laundry_test_remaining_minutes
+    - input_datetime.laundry_test_start_time
+    - input_number.laundry_door_alert_minutes
+    - input_boolean.laundry_test_leak
+    - input_boolean.laundry_test_door_open

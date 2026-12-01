@@ -1,34 +1,32 @@
 # Laundry tab mocks — test-only stand-ins for the Laundry dashboard view.
 #
+# GENERATED FILE: edit scripts/generate_laundry_mocks.py and re-run
+#   python3 scripts/generate_laundry_mocks.py
+# rather than hand-editing this YAML.
+#
 # Why: no laundry_hub provider is configured on this HA instance yet, so the
 # Laundry view binds to these template sensors instead of real machine entities.
-# They follow the laundry_hub entity naming (sensor.<venue>_<machine>_*) so the
-# swap is a one-line-per-card edit:
+# The status sensors carry the same attributes the integration publishes
+# (venue_id, venue, machine_id, machine_name, kind, bookable, remaining…), which
+# is what lets custom:laundry-hub-card list every machine in the active room.
 #
-#   sensor.laundry_wash_1_status          -> sensor.<venue>_<machine>_status
-#   sensor.laundry_wash_1_remaining_time  -> sensor.<venue>_<machine>_remaining_time
-#   sensor.laundry_wash_1_start_time      -> input_datetime / sensor from your machine
-#   sensor.laundry_wash_1_finish_time     -> sensor.<venue>_<machine>_finish_time
-#   sensor.laundry_wash_1_power           -> sensor.<machine>_power (real plug)
-#   binary_sensor.laundry_wash_1_in_use   -> binary_sensor.<venue>_<machine>_in_use
-#   binary_sensor.laundry_water_leak      -> your leak sensor
-#   binary_sensor.laundry_door            -> your door sensor
-#   binary_sensor.laundry_door_open_too_long -> keep: same template, real door fed in
+# Rooms and machines are listed in VENUES below. sensor.laundry_wash_1_* is
+# still the helper-driven "control" machine; the remaining machines have fixed
+# states so the tab always shows a realistic, varied room.
 #
-# The input_* helpers below are the test controls (Laundry tab -> "Test controls").
-# Delete this file and its `homeassistant: packages:` entry once real hardware is in.
-# Full design record: docs/home-assistant/laundry-tab-spec.md in the ha-laundry repo.
+# The input_* helpers are the test controls (Laundry tab -> "Test controls").
+# Delete this file and its `homeassistant: packages:` entry once real hardware
+# is in. Full design record: docs/home-assistant/laundry-tab-spec.md.
 
 input_select:
   laundry_test_status:
     name: Laundry test status
     options:
-      - available
-      - running
-      - finished
-      - out_of_order
+    - available
+    - running
+    - finished
+    - out_of_order
     icon: mdi:washing-machine
-
 input_number:
   laundry_test_remaining_minutes:
     name: Laundry test remaining minutes
@@ -38,9 +36,6 @@ input_number:
     unit_of_measurement: min
     icon: mdi:timer-sand
     mode: slider
-
-  # How long the door may stand open before the "door left open" alert fires.
-  # Set it to 0 while testing to make the alert trip immediately.
   laundry_door_alert_minutes:
     name: Laundry door alert after
     min: 0
@@ -50,14 +45,12 @@ input_number:
     icon: mdi:door-open
     mode: box
     initial: 5
-
 input_datetime:
   laundry_test_start_time:
     name: Laundry test cycle start
     has_date: true
     has_time: true
     icon: mdi:calendar-clock
-
 input_boolean:
   laundry_test_leak:
     name: Laundry test water leak
@@ -65,90 +58,286 @@ input_boolean:
   laundry_test_door_open:
     name: Laundry test door open
     icon: mdi:door-open
-
 template:
-  - sensor:
-      - name: Laundry Wash 1 Status
-        unique_id: laundry_mock_wash_1_status
-        icon: mdi:washing-machine
-        state: "{{ states('input_select.laundry_test_status') }}"
-
-      - name: Laundry Wash 1 Remaining Time
-        unique_id: laundry_mock_wash_1_remaining_time
-        unit_of_measurement: min
-        device_class: duration
-        state_class: measurement
-        icon: mdi:timer-sand
-        state: "{{ states('input_number.laundry_test_remaining_minutes') | int(0) }}"
-
-      - name: Laundry Wash 1 Start Time
-        unique_id: laundry_mock_wash_1_start_time
-        device_class: timestamp
-        icon: mdi:clock-start
-        availability: >-
-          {{ states('input_datetime.laundry_test_start_time')
-             not in ('unknown', 'unavailable', '') }}
-        state: >-
-          {% set start = as_datetime(states('input_datetime.laundry_test_start_time')) %}
-          {{ start.replace(tzinfo=now().tzinfo).isoformat() }}
-
-      - name: Laundry Wash 1 Finish Time
-        unique_id: laundry_mock_wash_1_finish_time
-        device_class: timestamp
-        icon: mdi:clock-end
-        availability: >-
-          {{ states('input_datetime.laundry_test_start_time')
-             not in ('unknown', 'unavailable', '') }}
-        state: >-
-          {% set start = as_datetime(states('input_datetime.laundry_test_start_time')).replace(tzinfo=now().tzinfo) %}
-          {% set minutes = states('input_number.laundry_test_remaining_minutes') | int(0) %}
-          {{ (start + timedelta(minutes=minutes)).isoformat() }}
-
-      - name: Laundry Wash 1 Power
-        unique_id: laundry_mock_wash_1_power
-        unit_of_measurement: W
-        device_class: power
-        state_class: measurement
-        icon: mdi:flash
-        state: "{{ 1850 if is_state('input_select.laundry_test_status', 'running') else 0 }}"
-
-  - binary_sensor:
-      - name: Laundry Water Leak
-        unique_id: laundry_mock_water_leak
-        device_class: moisture
-        icon: mdi:water-alert
-        state: "{{ states('input_boolean.laundry_test_leak') }}"
-
-      - name: Laundry Door
-        unique_id: laundry_mock_door
-        device_class: door
-        icon: mdi:door
-        state: "{{ states('input_boolean.laundry_test_door_open') }}"
-
-      - name: Laundry Wash 1 In Use
-        unique_id: laundry_mock_wash_1_in_use
-        device_class: running
-        icon: mdi:washing-machine
-        state: "{{ is_state('input_select.laundry_test_status', 'running') }}"
-
-  # "Door left open" needs elapsed time, so this one is trigger-based: it is
-  # re-evaluated every minute and whenever the door or the threshold changes.
-  - triggers:
-      - trigger: time_pattern
-        minutes: "/1"
-      - trigger: state
-        entity_id:
-          - binary_sensor.laundry_door
-          - input_number.laundry_door_alert_minutes
-    binary_sensor:
-      - name: Laundry Door Open Too Long
-        unique_id: laundry_mock_door_open_too_long
-        device_class: problem
-        icon: mdi:door-open
-        state: >-
-          {% set limit = states('input_number.laundry_door_alert_minutes') | float(5) %}
-          {% if is_state('binary_sensor.laundry_door', 'on') %}
-            {{ (now() - states.binary_sensor.laundry_door.last_changed).total_seconds() >= limit * 60 }}
-          {% else %}
-            false
-          {% endif %}
+- sensor:
+  - name: Laundry Nordre Alle 12 Machines
+    unique_id: laundry_mock_nordre_alle_12_machines
+    icon: mdi:washing-machine
+    state: 8
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      balance: '125.50'
+      balance_display: 125.50 DKK
+  - name: Laundry Wash 1 Status
+    unique_id: laundry_mock_wash_1_status
+    icon: mdi:washing-machine
+    state: '{{ states(''input_select.laundry_test_status'') }}'
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: vask_1
+      machine_name: Vask 1
+      kind: washer
+      bookable: true
+      raw_status: '{{ states(''input_select.laundry_test_status'') }}'
+      remaining: '{{ states(''input_number.laundry_test_remaining_minutes'') | int(0) if is_state(''input_select.laundry_test_status'', ''running'') else 0 }}'
+      program: '{{ ''Eco 40'' if is_state(''input_select.laundry_test_status'', ''running'') else none }}'
+  - name: Laundry Wash 2 Status
+    unique_id: laundry_mock_wash_2_status
+    icon: mdi:washing-machine
+    state: running
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: vask_2
+      machine_name: Vask 2
+      kind: washer
+      bookable: true
+      raw_status: running
+      remaining: 35
+      program: Eco 40
+  - name: Laundry Wash 3 Status
+    unique_id: laundry_mock_wash_3_status
+    icon: mdi:washing-machine
+    state: available
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: vask_3
+      machine_name: Vask 3
+      kind: washer
+      bookable: true
+      raw_status: available
+  - name: Laundry Wash 4 Status
+    unique_id: laundry_mock_wash_4_status
+    icon: mdi:washing-machine
+    state: finished
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: vask_4
+      machine_name: Vask 4
+      kind: washer
+      bookable: true
+      raw_status: finished
+  - name: Laundry Wash 5 Status
+    unique_id: laundry_mock_wash_5_status
+    icon: mdi:washing-machine
+    state: out_of_order
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: vask_5
+      machine_name: Vask 5
+      kind: washer
+      bookable: true
+      raw_status: out_of_order
+  - name: Laundry Wash 6 Status
+    unique_id: laundry_mock_wash_6_status
+    icon: mdi:washing-machine
+    state: reserved
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: vask_6
+      machine_name: Vask 6
+      kind: washer
+      bookable: true
+      raw_status: reserved
+  - name: Laundry Tumbler 1 Status
+    unique_id: laundry_mock_tumbler_1_status
+    icon: mdi:tumble-dryer
+    state: running
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: tumbler_1
+      machine_name: Tumbler 1
+      kind: dryer
+      bookable: true
+      raw_status: running
+      remaining: 50
+      program: Cotton
+  - name: Laundry Tumbler 2 Status
+    unique_id: laundry_mock_tumbler_2_status
+    icon: mdi:tumble-dryer
+    state: available
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: tumbler_2
+      machine_name: Tumbler 2
+      kind: dryer
+      bookable: true
+      raw_status: available
+  - name: Laundry Sondre Alle 4 Machines
+    unique_id: laundry_mock_sondre_alle_4_machines
+    icon: mdi:washing-machine
+    state: 3
+    attributes:
+      venue_id: sondre_alle_4
+      venue: Sondre Alle 4
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_sondre_alle_4
+      account: Mock laundromat
+      balance: '75.00'
+      balance_display: 75.00 DKK
+  - name: Laundry Sondre Wash 1 Status
+    unique_id: laundry_mock_sondre_wash_1_status
+    icon: mdi:washing-machine
+    state: available
+    attributes:
+      venue_id: sondre_alle_4
+      venue: Sondre Alle 4
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_sondre_alle_4
+      account: Mock laundromat
+      machine_id: vask_1
+      machine_name: Vask 1
+      kind: washer
+      bookable: true
+      raw_status: available
+  - name: Laundry Sondre Wash 2 Status
+    unique_id: laundry_mock_sondre_wash_2_status
+    icon: mdi:washing-machine
+    state: running
+    attributes:
+      venue_id: sondre_alle_4
+      venue: Sondre Alle 4
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_sondre_alle_4
+      account: Mock laundromat
+      machine_id: vask_2
+      machine_name: Vask 2
+      kind: washer
+      bookable: true
+      raw_status: running
+      remaining: 20
+      program: Quick 30
+  - name: Laundry Sondre Wash 3 Status
+    unique_id: laundry_mock_sondre_wash_3_status
+    icon: mdi:washing-machine
+    state: finished
+    attributes:
+      venue_id: sondre_alle_4
+      venue: Sondre Alle 4
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_sondre_alle_4
+      account: Mock laundromat
+      machine_id: vask_3
+      machine_name: Vask 3
+      kind: washer
+      bookable: true
+      raw_status: finished
+  - name: Laundry Wash 1 Remaining Time
+    unique_id: laundry_mock_wash_1_remaining_time
+    unit_of_measurement: min
+    device_class: duration
+    state_class: measurement
+    icon: mdi:timer-sand
+    state: '{{ states(''input_number.laundry_test_remaining_minutes'') | int(0) }}'
+  - name: Laundry Wash 1 Start Time
+    unique_id: laundry_mock_wash_1_start_time
+    device_class: timestamp
+    icon: mdi:clock-start
+    availability: '{{ states(''input_datetime.laundry_test_start_time'') not in (''unknown'', ''unavailable'', '''') }}'
+    state: '{% set start = as_datetime(states(''input_datetime.laundry_test_start_time'')) %}{{ start.replace(tzinfo=now().tzinfo).isoformat() }}'
+  - name: Laundry Wash 1 Finish Time
+    unique_id: laundry_mock_wash_1_finish_time
+    device_class: timestamp
+    icon: mdi:clock-end
+    availability: '{{ states(''input_datetime.laundry_test_start_time'') not in (''unknown'', ''unavailable'', '''') }}'
+    state: '{% set start = as_datetime(states(''input_datetime.laundry_test_start_time'')).replace(tzinfo=now().tzinfo) %}{% set minutes = states(''input_number.laundry_test_remaining_minutes'') | int(0) %}{{ (start + timedelta(minutes=minutes)).isoformat() }}'
+  - name: Laundry Wash 1 Power
+    unique_id: laundry_mock_wash_1_power
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    icon: mdi:flash
+    state: '{{ 1850 if is_state(''input_select.laundry_test_status'', ''running'') else 0 }}'
+- binary_sensor:
+  - name: Laundry Water Leak
+    unique_id: laundry_mock_water_leak
+    device_class: moisture
+    icon: mdi:water-alert
+    state: '{{ states(''input_boolean.laundry_test_leak'') }}'
+  - name: Laundry Door
+    unique_id: laundry_mock_door
+    device_class: door
+    icon: mdi:door
+    state: '{{ states(''input_boolean.laundry_test_door_open'') }}'
+  - name: Laundry Wash 1 In Use
+    unique_id: laundry_mock_wash_1_in_use
+    device_class: running
+    icon: mdi:washing-machine
+    state: '{{ is_state(''input_select.laundry_test_status'', ''running'') }}'
+- triggers:
+  - trigger: time_pattern
+    minutes: /1
+  - trigger: state
+    entity_id:
+    - binary_sensor.laundry_door
+    - input_number.laundry_door_alert_minutes
+  binary_sensor:
+  - name: Laundry Door Open Too Long
+    unique_id: laundry_mock_door_open_too_long
+    device_class: problem
+    icon: mdi:door-open
+    state: '{% set limit = states(''input_number.laundry_door_alert_minutes'') | float(5) %}{% if is_state(''binary_sensor.laundry_door'', ''on'') %}{{ (now() - states.binary_sensor.laundry_door.last_changed).total_seconds() >= limit * 60 }}{% else %}false{% endif %}'
+  sensor:
+  - name: Vask 1 Door Open Too Long
+    unique_id: laundry_mock_wash_1_door_open_too_long
+    icon: mdi:door-open
+    availability: '{{ has_value(''binary_sensor.laundry_door'') }}'
+    attributes:
+      venue_id: nordre_alle_12
+      venue: Nordre Alle 12
+      provider: mock
+      provider_name: Laundry Hub mocks
+      entry_id: mock_nordre_alle_12
+      account: Mock laundromat
+      machine_id: vask_1
+      machine_name: Vask 1
+      kind: washer
+    state: '{{ ''on'' if is_state(''binary_sensor.laundry_door_open_too_long'', ''on'') else ''off'' }}'

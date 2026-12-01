@@ -24,3 +24,6 @@ config/
 
 # Local decompilation workspace (never committed)
 .apk-work/
+
+# Kanban worker worktrees (transient checkouts, never committed)
+.worktrees/

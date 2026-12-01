@@ -14,13 +14,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from support import FakeResponse, load_json, rco_session
+from support import FakeResponse, kombine_session, rco_session
 
 from custom_components.laundry_hub.provider import (
+    LaundryAuthError,
     LaundryConnectionError,
     LaundryRateLimitedError,
 )
 from custom_components.laundry_hub.providers.kombine_flex import KombineFlexProvider
+from custom_components.laundry_hub.providers.payperwash_portal import PortalClient
 from custom_components.laundry_hub.providers.rco_vision import RcoVisionProvider
 from custom_components.laundry_hub.transport import (
     HttpTransport,
@@ -219,11 +221,11 @@ async def test_403_is_treated_as_a_block() -> None:
     assert transport.pacer.cooldown_remaining >= 1.0
 
 
-async def test_503_is_retried_then_reported_as_unavailable(caplog) -> None:
-    """Transient 5xx answers are retried, then surface as a connection error."""
+async def test_503_is_retried_when_opted_in(caplog) -> None:
+    """With server-error retries enabled, transient 5xx answers are retried."""
     clock = Clock()
     session = ScriptedSession([(503, "", {}), (503, "", {})])
-    transport = _transport(session, clock, max_retries=1)
+    transport = _transport(session, clock, max_retries=1, retry_server_errors=True)
 
     with pytest.raises(LaundryConnectionError) as err:
         await transport.async_request("GET", "https://api.example.com/x")
@@ -232,6 +234,35 @@ async def test_503_is_retried_then_reported_as_unavailable(caplog) -> None:
     assert len(session.calls) == 2
     assert clock.sleeps and min(clock.sleeps) >= 1.0
     assert any(record.levelname == "WARNING" for record in caplog.records)
+
+
+async def test_503_is_not_replayed_by_default(caplog) -> None:
+    """A 5xx is surfaced, not re-sent: the request may be a one-shot mutation."""
+    clock = Clock()
+    session = ScriptedSession([(503, "", {})])
+    transport = _transport(session, clock, max_retries=2)
+
+    response = await transport.async_request("POST", "https://api.example.com/x")
+
+    assert response.status == 503
+    assert len(session.calls) == 1
+    assert not clock.sleeps
+    assert any(record.levelname == "WARNING" for record in caplog.records)
+    # The bucket is still parked, so the next request cannot hammer the server.
+    assert transport.pacer.cooldown_remaining >= 1.0
+
+
+async def test_429_is_still_retried_without_server_error_replays(caplog) -> None:
+    """A rate-limit answer is safe to retry even when 5xx replays are off."""
+    clock = Clock()
+    session = ScriptedSession([(429, "", {"Retry-After": "2"}), (200, "ok", {})])
+    transport = _transport(session, clock, max_retries=2)
+
+    response = await transport.async_request("POST", "https://api.example.com/x")
+
+    assert response.status == 200
+    assert len(session.calls) == 2
+    assert clock.sleeps == [pytest.approx(2.0)]
 
 
 async def test_network_failure_is_wrapped() -> None:
@@ -370,15 +401,7 @@ async def test_rco_maps_http_429_to_rate_limited() -> None:
 
 async def test_kombine_maps_http_403_to_rate_limited() -> None:
     """The Kombine provider treats a 403 block page as a rate limit."""
-    from support import FakeSession
-
-    session = FakeSession(
-        responses={
-            "User/Login3": load_json("kombine/login.json"),
-            "Location/Live4": load_json("kombine/live4.json"),
-            "User/Bookings3": load_json("kombine/bookings3.json"),
-        }
-    )
+    session = kombine_session()
     provider = KombineFlexProvider(
         {"base_url": "https://back-nortec.datpro2.dk", "username": "nick", "password": "secret"},
         session=session,
@@ -388,3 +411,49 @@ async def test_kombine_maps_http_403_to_rate_limited() -> None:
 
     with pytest.raises(LaundryRateLimitedError):
         await provider.async_fetch_snapshot()
+
+
+# -- payperwash portal integration ----------------------------------------
+def test_portal_traffic_uses_the_shared_host_bucket() -> None:
+    """The WebForms portal is paced by the same per-host bucket, not its own."""
+    reset_pacers()
+    client = PortalClient(ScriptedSession([]), "https://payperwash.example/PPW0160/")
+
+    assert client.transport.pacer is pacer_for("payperwash.example", client.transport.settings)
+
+
+async def test_portal_429_backs_off_and_reports_rate_limited() -> None:
+    """A portal 429 is retried with backoff, then surfaced as a rate limit."""
+    clock = Clock()
+    session = ScriptedSession([(429, "", {}), (429, "", {})])
+    client = PortalClient(
+        session, "https://payperwash.example/PPW0160/", settings=_settings(max_retries=1)
+    )
+    reset_pacers()
+    client.transport = HttpTransport(
+        session,
+        key="payperwash.example",
+        settings=_settings(max_retries=1),
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+        rand=lambda: 0.5,
+    )
+
+    with pytest.raises(LaundryRateLimitedError):
+        await client._request("https://payperwash.example/PPW0160/Portal.aspx", "Portal.aspx")
+
+    assert len(session.calls) == 2
+    assert clock.sleeps and min(clock.sleeps) >= 1.0
+
+
+async def test_portal_403_stays_an_auth_error() -> None:
+    """The portal uses 403 for an expired session, so it must not look like a block."""
+    session = ScriptedSession([(403, "", {})])
+    client = PortalClient(session, "https://payperwash.example/PPW0160/", settings=_settings())
+
+    with pytest.raises(LaundryAuthError):
+        await client._request(
+            "https://payperwash.example/PPW0160/BookingMain.aspx", "BookingMain.aspx"
+        )
+
+    assert len(session.calls) == 1

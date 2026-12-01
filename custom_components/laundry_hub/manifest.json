@@ -1,5 +1,6 @@
 {
   "domain": "laundry_hub",
+  "after_dependencies": ["http"],
   "name": "Laundry Hub",
   "codeowners": ["@nicki419"],
   "config_flow": true,

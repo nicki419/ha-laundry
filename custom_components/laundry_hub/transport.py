@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import inspect
 import logging
 import os
 import random
@@ -64,6 +65,7 @@ from .const import (
     ENV_REQUEST_BUDGET,
     ENV_REQUEST_BURST,
     ENV_REQUEST_TIMEOUT,
+    ENV_RETRY_SERVER_ERRORS,
     MAX_MAX_CONCURRENCY,
     MAX_MAX_RETRIES,
     MAX_POLL_JITTER,
@@ -113,6 +115,14 @@ class TransportSettings:
     retry_after_cap: float = DEFAULT_RETRY_AFTER_CAP
     retry_jitter: float = DEFAULT_RETRY_JITTER
     pacing: bool = True
+    retry_server_errors: bool = False
+    """Re-send a request after a 5xx.
+
+    Off by default: these vendors answer a booking postback with a plain
+    ``4xx``/``5xx`` and a token that is good exactly once, so a replay could
+    book twice. 429/403 are retried regardless — the server has told us it did
+    not process the request.
+    """
 
     @property
     def rate_per_second(self) -> float:
@@ -169,6 +179,7 @@ def settings_from(options: Mapping[str, Any] | None = None) -> TransportSettings
         max_retries=retries,
         request_timeout=timeout,
         pacing=env_flag(ENV_HTTP_PACING, True),
+        retry_server_errors=env_flag(ENV_RETRY_SERVER_ERRORS, False),
     )
 
 
@@ -381,6 +392,8 @@ class TransportResponse:
     status: int
     text: str
     headers: Mapping[str, str]
+    url: str = ""
+    """The effective URL after any redirect the session followed."""
 
 
 class HttpTransport:
@@ -397,6 +410,7 @@ class HttpTransport:
         sleep: Callable[[float], Any] = asyncio.sleep,
         rand: Callable[[], float] = random.random,
         pacer: RequestPacer | None = None,
+        blocked_statuses: frozenset[int] = BLOCKED_STATUSES,
     ) -> None:
         """Wire a provider session to its shared bucket."""
         self.session = session
@@ -407,6 +421,9 @@ class HttpTransport:
         self._sleep = sleep
         self._rand = rand
         self.pacer = pacer or pacer_for(key, self.settings, clock=clock, sleep=sleep)
+        # A page-driven portal uses 403 for "session expired", not for a WAF
+        # block, so those callers pass an empty set and map the status themselves.
+        self.blocked_statuses = blocked_statuses
 
     # -- retry math -------------------------------------------------------
     def backoff_delay(self, attempt: int, retry_after: float | None = None) -> float:
@@ -433,6 +450,7 @@ class HttpTransport:
         *,
         data: Any = None,
         headers: Mapping[str, str] | None = None,
+        allow_redirects: bool | None = None,
     ) -> TransportResponse:
         """Perform one request, pacing it and retrying rate-limit answers.
 
@@ -448,7 +466,13 @@ class HttpTransport:
             await self.pacer.acquire()
             try:
                 async with self.pacer.slot():
-                    response = await self._send(method, url, data=data, headers=request_headers)
+                    response = await self._send(
+                        method,
+                        url,
+                        data=data,
+                        headers=request_headers,
+                        allow_redirects=allow_redirects,
+                    )
             except TimeoutError as err:
                 raise LaundryConnectionError(f"Cannot reach {_host(url)}: timed out") from err
             except Exception as err:
@@ -456,9 +480,9 @@ class HttpTransport:
 
             status = int(getattr(response, "status", 200) or 200)
             response_headers = _header_map(response)
-            text = await response.text()
+            text = await _read_text(response)
 
-            if status in RATE_LIMITED_STATUSES or status in BLOCKED_STATUSES:
+            if status in RATE_LIMITED_STATUSES or status in self.blocked_statuses:
                 retry_after = parse_retry_after(response_headers.get("retry-after"))
                 delay = self.backoff_delay(attempt, retry_after)
                 if attempt >= self.settings.max_retries:
@@ -481,6 +505,24 @@ class HttpTransport:
                 attempt += 1
                 continue
 
+            if status in RETRYABLE_STATUSES and not self.settings.retry_server_errors:
+                # A booking postback token is good exactly once, so replaying a
+                # 5xx could book twice. Log, park the bucket briefly so the next
+                # poll does not hammer a struggling server, and let the caller
+                # map the status.
+                self.pacer.penalize(self.backoff_delay(attempt))
+                _LOGGER.warning(
+                    "%s answered HTTP %s; not retrying (server-error replays are off)",
+                    _host(url),
+                    status,
+                )
+                return TransportResponse(
+                    status=status,
+                    text=text,
+                    headers=response_headers,
+                    url=str(getattr(response, "url", "") or url),
+                )
+
             if status in RETRYABLE_STATUSES:
                 retry_after = parse_retry_after(response_headers.get("retry-after"))
                 delay = self.backoff_delay(attempt, retry_after)
@@ -501,7 +543,12 @@ class HttpTransport:
                 attempt += 1
                 continue
 
-            return TransportResponse(status=status, text=text, headers=response_headers)
+            return TransportResponse(
+                status=status,
+                text=text,
+                headers=response_headers,
+                url=str(getattr(response, "url", "") or url),
+            )
 
     async def _send(
         self,
@@ -510,12 +557,15 @@ class HttpTransport:
         *,
         data: Any,
         headers: Mapping[str, str],
+        allow_redirects: bool | None = None,
     ) -> Any:
         """Call the injected session with this transport's timeout."""
         kwargs: dict[str, Any] = {
             "headers": dict(headers),
             "timeout": self.settings.request_timeout,
         }
+        if allow_redirects is not None:
+            kwargs["allow_redirects"] = allow_redirects
         if data is not None:
             kwargs["data"] = data
         sender = getattr(self.session, method.lower(), None)
@@ -533,6 +583,23 @@ def _header_map(response: Any) -> dict[str, str]:
         return {str(key).lower(): str(value) for key, value in raw.items()}
     except AttributeError:
         return {}
+
+
+async def _read_text(response: Any) -> str:
+    """Return the response body as text, tolerating a body-less response.
+
+    A redirect answer is drained but never parsed, and some test doubles model
+    one without a body at all.
+    """
+    reader = getattr(response, "text", None)
+    if reader is None:
+        return ""
+    if isinstance(reader, str):
+        return reader
+    value = reader()
+    if inspect.isawaitable(value):
+        value = await value
+    return "" if value is None else str(value)
 
 
 def _host(url: str) -> str:

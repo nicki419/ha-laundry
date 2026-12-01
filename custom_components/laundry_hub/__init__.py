@@ -9,10 +9,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 
+from .calendar_feed import async_remove_calendar, async_setup_calendar, async_unload_calendar
 from .const import (
+    CONF_CALENDAR_TOKEN,
     CONF_CREDENTIALS,
+    CONF_NAME,
     CONF_PROVIDER,
     CONF_VENUES,
     DOMAIN,
@@ -47,6 +50,7 @@ type LaundryHubConfigEntry = ConfigEntry[LaundryHubRuntime]
 
 async def async_setup_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -> bool:
     """Set up one provider account from a config entry."""
+    feed = await async_setup_calendar(hass, entry)
     provider_id = entry.data[CONF_PROVIDER]
     credentials = dict(entry.data.get(CONF_CREDENTIALS, {}))
 
@@ -58,11 +62,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -
     provider = create_provider(
         provider_id,
         credentials,
-        session=async_get_clientsession(hass),
-        options=dict(entry.options),
+        session=(
+            async_create_clientsession(hass)
+            if provider_class.requires_private_http_session
+            else async_get_clientsession(hass)
+        ),
+        options={key: value for key, value in entry.options.items() if key != CONF_CALENDAR_TOKEN},
         package=__package__ or "custom_components.laundry_hub",
     )
-    assert provider_class is not None
 
     try:
         await provider.async_connect()
@@ -73,10 +80,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -
     except LaundryError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
-    coordinator = LaundryHubCoordinator(hass, entry, provider)
+    coordinator = LaundryHubCoordinator(hass, entry, provider, feed)
     try:
         await coordinator.async_config_entry_first_refresh()
-    except ConfigEntryAuthFailed:
+    except (ConfigEntryAuthFailed, ConfigEntryNotReady):
         raise
     except Exception as err:
         raise ConfigEntryNotReady(f"{entry.title}: {err}") from err
@@ -85,6 +92,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -
         venues = tuple(entry.options[CONF_VENUES])
     else:
         venues = tuple(venue.id for venue in coordinator.data.venues)
+    # Older flows used the login as the default visible title. Keep custom titles.
+    if (
+        (username := credentials.get("username"))
+        and entry.title == username
+        and (
+            venue := next((venue for venue in coordinator.data.venues if venue.id in venues), None)
+        )
+    ):
+        data = dict(entry.data)
+        if data.get(CONF_NAME) == username:
+            data[CONF_NAME] = venue.name
+        hass.config_entries.async_update_entry(entry, title=venue.name, data=data)
     entry.runtime_data = LaundryHubRuntime(
         provider=provider, coordinator=coordinator, venues=venues
     )
@@ -104,12 +123,18 @@ async def async_unload_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) 
         entry, [Platform(platform) for platform in PLATFORMS]
     )
     if unloaded:
+        async_unload_calendar(hass, entry)
         runtime: LaundryHubRuntime | None = getattr(entry, "runtime_data", None)
         if runtime is not None:
             await runtime.provider.async_close()
         if not hass.config_entries.async_loaded_entries(DOMAIN):
             async_unregister_services(hass)
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -> None:
+    """Remove the saved calendar when the config entry is deleted."""
+    await async_remove_calendar(hass, entry)
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: LaundryHubConfigEntry) -> None:

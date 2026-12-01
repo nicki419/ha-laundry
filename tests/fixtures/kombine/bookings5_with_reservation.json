@@ -1,0 +1,61 @@
+{
+  "Sections": [
+    {
+      "Title": "Dine kommende reservationer",
+      "Description": [
+        "Testvej 1"
+      ],
+      "Rows": [
+        {
+          "Book": {
+            "DayName": "mandag",
+            "Day": 7,
+            "Month": "december",
+            "Text": "Slet",
+            "Infos": [
+              "Vaskemaskine 2",
+              "kl. 07:00 - 09:00"
+            ],
+            "CalendarId": 0,
+            "Session": "cancel-token",
+            "Occupied": 7
+          }
+        }
+      ],
+      "Collapsed": false
+    },
+    {
+      "Name": "Book42",
+      "Title": "Testvej 1",
+      "Rows": [
+        {
+          "BookNew": {
+            "Top": "Vaskemaskine 2 - 6",
+            "Foot": "Du har 1 reservation tilbage",
+            "Text": "Ny reservation",
+            "CalendarId": 1,
+            "LocationId": 42,
+            "From": "2026-11-30T00:00:00.000",
+            "To": "2028-01-04T00:00:00.000",
+            "Enabled": true
+          }
+        },
+        {
+          "BookNew": {
+            "Top": "Vaskemaskine 7",
+            "Foot": "Du har 2 reservationer tilbage",
+            "Text": "Ny reservation",
+            "CalendarId": 2,
+            "LocationId": 42,
+            "From": "2026-11-30T00:00:00.000",
+            "To": "2028-01-04T00:00:00.000",
+            "Enabled": true
+          }
+        }
+      ],
+      "Collapsed": false
+    }
+  ],
+  "Session": "response-session",
+  "Return": 100
+}

@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "laundry_hub"
 NAME: Final = "Laundry Hub"
-VERSION: Final = "0.1.0"
+VERSION: Final = "0.4.1"
 
 PLATFORMS: Final = ("sensor", "binary_sensor", "button", "calendar")
 
@@ -17,6 +17,7 @@ CONF_NAME: Final = "name"
 CONF_CREDENTIALS: Final = "credentials"
 CONF_VENUES: Final = "venues"
 CONF_SCAN_INTERVAL: Final = "scan_interval"
+CONF_CALENDAR_TOKEN: Final = "calendar_token"
 CONF_CURRENCY: Final = "currency"
 CONF_NOTIFY_TARGET: Final = "notify_target"
 CONF_NOTIFY_ON_FINISH: Final = "notify_on_finish"
@@ -58,6 +59,7 @@ ENV_REQUEST_TIMEOUT: Final = "LAUNDRY_HUB_REQUEST_TIMEOUT"
 ENV_MAX_CONCURRENCY: Final = "LAUNDRY_HUB_MAX_CONCURRENCY"
 ENV_MAX_RETRIES: Final = "LAUNDRY_HUB_MAX_RETRIES"
 ENV_HTTP_PACING: Final = "LAUNDRY_HUB_HTTP_PACING"
+ENV_RETRY_SERVER_ERRORS: Final = "LAUNDRY_HUB_RETRY_SERVER_ERRORS"
 
 ATTR_PROVIDER: Final = "provider"
 ATTR_VENUE_ID: Final = "venue_id"
@@ -66,6 +68,7 @@ ATTR_RESERVATION_ID: Final = "reservation_id"
 ATTR_BALANCE: Final = "balance"
 
 SERVICE_BOOK: Final = "book"
+SERVICE_SLOTS: Final = "slots"
 SERVICE_CANCEL: Final = "cancel"
 SERVICE_REFRESH: Final = "refresh"
 

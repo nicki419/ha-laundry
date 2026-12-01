@@ -51,7 +51,7 @@ ALLOWED_INTEGRATION_TYPES = {
     "system",
     "virtual",
 }
-EXPECTED_SERVICES = {"book", "cancel", "refresh"}
+EXPECTED_SERVICES = {"book", "cancel", "refresh", "slots"}
 
 failures: list[str] = []
 

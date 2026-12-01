@@ -39,11 +39,14 @@ jobs:
       - name: Integration validation (hassfest stand-in)
         run: python scripts/validate_integration.py
 
+      - name: Mock package is in sync with its generator
+        run: python scripts/generate_laundry_mocks.py --check
+
       - name: Pytest
         run: pytest tests/ -q
 
   card:
-    name: Card syntax
+    name: Card syntax and behaviour
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -54,3 +57,8 @@ jobs:
 
       - name: Check the Lovelace card parses
         run: node --check custom_components/laundry_hub/www/laundry-hub-card.js
+
+      - name: Test the Lovelace card
+        # An explicit file glob: `node --test <dir>` is not resolved on the
+        # runner (Cannot find module), while a file list always is.
+        run: node --test tests/card/*.test.mjs

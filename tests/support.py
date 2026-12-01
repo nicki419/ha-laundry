@@ -71,6 +71,25 @@ def _endpoint_from_url(url: str) -> str:
     return match.group(1)
 
 
+def kombine_session(**overrides):
+    """Return a fake session wired to the recorded v5 e-vaskeri fixtures."""
+    session = FakeSession(
+        responses={
+            "System/App3": load_json("kombine/app3.json"),
+            "System/Localization3": load_json("kombine/localization3.json"),
+            "User/Login4": load_json("kombine/login4.json"),
+            "User/Home3": load_json("kombine/home3.json"),
+            "Location/Live5": load_json("kombine/live5.json"),
+            "User/Bookings5": load_json("kombine/bookings5.json"),
+            "User/Messages1": load_json("kombine/messages1.json"),
+            "User/Statement5": {"Return": 103},
+            "Location/Calendar4": load_json("kombine/calendar4.json"),
+        }
+    )
+    session.responses.update(overrides)
+    return session
+
+
 def load_text(path: str) -> str:
     """Read a fixture file relative to ``tests/fixtures``."""
     return (FIXTURES / path).read_text(encoding="utf-8")

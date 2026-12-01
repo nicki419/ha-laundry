@@ -20,7 +20,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, ClassVar
@@ -106,11 +106,52 @@ class Reservation:
     machine_name: str | None = None
     can_cancel: bool = True
     active: bool = False
-    extra: Mapping[str, Any] = field(default_factory=dict)
+    # Provider-private metadata can contain action credentials.
+    extra: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
     def is_past(self, now: datetime | None = None) -> bool:
         """Return True when the slot has already ended."""
         return self.end <= (now or datetime.now(UTC))
+
+
+class ReservationScope(StrEnum):
+    """How a provider meters reservation quotas.
+
+    They genuinely differ: e-vaskeri gives a quota *per machine category*
+    ("Vaskemaskine 2 - 6" and "Vaskemaskine 7" each allow two active bookings),
+    while other laundries have one quota for the whole room or account. The
+    contract carries the scope so the UI never guesses.
+    """
+
+    CATEGORY = "category"
+    VENUE = "venue"
+    ACCOUNT = "account"
+
+
+@dataclass(frozen=True, slots=True)
+class ReservationRule:
+    """One reservation quota, as the provider reports it.
+
+    ``remaining`` is what the vendor actually said ("Du har 2 reservationer
+    tilbage"); ``limit`` is only set when the provider states a maximum. A
+    pooled calendar can supply ``extra["booking_group_id"]`` instead of machine
+    IDs; this public ID is used by the booking and slots services.
+    """
+
+    id: str
+    venue_id: str
+    label: str
+    scope: ReservationScope = ReservationScope.CATEGORY
+    remaining: int | None = None
+    limit: int | None = None
+    enabled: bool = True
+    machine_ids: tuple[str, ...] = ()
+    extra: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def exhausted(self) -> bool:
+        """Return True when the quota leaves no room for another booking."""
+        return self.remaining is not None and self.remaining <= 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +173,57 @@ class Account:
 
 
 @dataclass(frozen=True, slots=True)
+class HistoryItem:
+    """An account's run, evidenced by a charge, finish notification, or both."""
+
+    machine: str
+    venue_id: str | None
+    kind: MachineKind
+    machine_id: str | None = None
+    started: datetime | None = None
+    finished: datetime | None = None
+    duration_min: int | None = None
+    price: Decimal | None = None
+    currency: str | None = None
+    programme: str | None = None
+
+    @property
+    def at(self) -> datetime:
+        """Group a charge by its local statement date, or a notice by its date."""
+        if (at := self.started or self.finished) is None:
+            raise ValueError("History item has no timestamp")
+        return at
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryPeriod:
+    """Total of classified run charges for a statement period (not a balance)."""
+
+    venue_id: str | None
+    label: str
+    total: Decimal
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
+class AvailabilitySlot:
+    """A local calendar window; false means not bookable, not necessarily occupied."""
+
+    start: datetime
+    end: datetime
+    free: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AvailabilityGroup:
+    """One group-level booking grid, independent of individual machine status."""
+
+    venue_id: str
+    name: str
+    slots: tuple[AvailabilitySlot, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Snapshot:
     """One immutable read of the provider account."""
 
@@ -141,7 +233,21 @@ class Snapshot:
     venues: tuple[Venue, ...] = ()
     machines: tuple[Machine, ...] = ()
     reservations: tuple[Reservation, ...] = ()
+    reservation_rules: tuple[ReservationRule, ...] = ()
     server_time: datetime | None = None
+    history: tuple[HistoryItem, ...] = ()
+    history_periods: tuple[HistoryPeriod, ...] = ()
+    availability: tuple[AvailabilityGroup, ...] = ()
+    history_truncated: bool = False
+
+    @property
+    def history_prices(self) -> bool:
+        """Whether this account snapshot actually contains per-run prices."""
+        return any(run.price is not None for run in self.history)
+
+    def availability_for(self, venue_id: str) -> tuple[AvailabilityGroup, ...]:
+        """Return the booking grids belonging to one venue."""
+        return tuple(group for group in self.availability if group.venue_id == venue_id)
 
     def machines_for(self, venue_id: str) -> tuple[Machine, ...]:
         """Return the machines belonging to one venue."""
@@ -151,6 +257,10 @@ class Snapshot:
         """Return the reservations belonging to one venue, soonest first."""
         found = [r for r in self.reservations if r.venue_id == venue_id]
         return tuple(sorted(found, key=lambda r: r.start))
+
+    def reservation_rules_for(self, venue_id: str) -> tuple[ReservationRule, ...]:
+        """Return the reservation quotas that apply to one venue."""
+        return tuple(rule for rule in self.reservation_rules if rule.venue_id == venue_id)
 
     def machine(self, machine_id: str) -> Machine | None:
         """Return one machine by id, if it is still known."""
@@ -212,6 +322,18 @@ class LaundryRateLimitedError(LaundryConnectionError):
         self.retry_after = retry_after
 
 
+class LaundryHTTPResponseError(LaundryConnectionError):
+    """The provider returned an unsuccessful status or an unusable body."""
+
+    def __init__(self, endpoint: str, reason: str, status: int, *, safe_body: str) -> None:
+        """Include a bounded preview; callers must redact credentials first."""
+        self.status = status
+        preview = safe_body[:120]
+        if len(safe_body) > len(preview):
+            preview += "…"
+        super().__init__(f"{endpoint} {reason} (HTTP {status}); body={preview!r}")
+
+
 class LaundryAuthError(LaundryError):
     """Credentials were rejected or the session expired."""
 
@@ -247,6 +369,9 @@ class LaundryProvider(ABC):
     display_name: ClassVar[str] = ""
     version: ClassVar[str] = "0.1.0"
     capabilities: ClassVar[ProviderCapabilities] = ProviderCapabilities()
+    requires_private_http_session: ClassVar[bool] = False
+    """Use an account-specific cookie jar instead of sharing the HA session."""
+
     config_fields: ClassVar[Sequence[Mapping[str, Any]]] = ()
     """Declarative description of the credentials/config a provider needs.
 
@@ -293,6 +418,19 @@ class LaundryProvider(ABC):
         return None
 
     # -- optional operations --------------------------------------------
+    async def async_slots(
+        self,
+        machine_id: str,
+        start_date: date,
+        days: int = 1,
+        *,
+        venue_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read a chunk of a machine or pooled group's calendar without changing it."""
+        raise LaundryCapabilityError(
+            f"{self.display_name or self.provider_id} does not support browsing slots"
+        )
+
     async def async_book(
         self,
         machine_id: str,
@@ -377,24 +515,31 @@ def parse_decimal(value: Any, *, decimal_separator: str = ".") -> Decimal | None
         return value
     if isinstance(value, (int, float)):
         return Decimal(str(value))
-    text = str(value).strip().replace("\u00a0", "").replace(" ", "")
+    # Currency words, symbols and stray punctuation vary wildly ("-12,00 kr.",
+    # "1 234,50", "EUR 1.234,50"), so keep only what can be part of a number and
+    # then decide which separator is the decimal one by position.
+    text = re.sub(r"[^0-9,.\-\u2212]", "", str(value)).strip("-.,")
     if not text:
         return None
-    for token in ("kr", "DKK", "SEK", "NOK", "EUR", "€", ":-"):
-        text = text.replace(token, "")
-    text = text.strip()
+    negative = "\u2212" in str(value) or str(value).strip().startswith("-")
+    if "-" in text[1:]:
+        text = text.replace("-", "")
+    text = text.replace("-", "").replace("\u2212", "")
     if "," in text and "." in text:
-        text = (
-            text.replace(".", "").replace(",", ".")
-            if text.rfind(",") > text.rfind(".")
-            else text.replace(",", "")
-        )
-    elif decimal_separator == "," or ("," in text):
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
         text = text.replace(",", ".")
+    text = text.rstrip(".,-")
+    if not text:
+        return None
     try:
-        return Decimal(text)
+        amount = Decimal(text)
     except Exception:
         return None
+    return -amount if negative and amount > 0 else amount
 
 
 def coerce_iterable(value: Any) -> Iterable[Any]:

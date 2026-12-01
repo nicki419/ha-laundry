@@ -1,0 +1,39 @@
+{
+  "Sections": [
+    {
+      "Name": "Book42",
+      "Title": "Testvej 1",
+      "Collapsed": false,
+      "Rows": [
+        {
+          "BookNew": {
+            "Top": "Vaskemaskine 2 - 6",
+            "Foot": "Du har 2 reservationer tilbage",
+            "Text": "Ny reservation",
+            "CalendarId": 1,
+            "LocationId": 42,
+            "From": "2026-11-30T00:00:00.000",
+            "To": "2028-01-04T00:00:00.000",
+            "Enabled": true
+          }
+        },
+        {
+          "BookNew": {
+            "Top": "Vaskemaskine 7",
+            "Foot": "Du har 0 reservationer tilbage",
+            "Text": "Ny reservation",
+            "CalendarId": 2,
+            "LocationId": 42,
+            "From": "2026-11-30T00:00:00.000",
+            "To": "2028-01-04T00:00:00.000",
+            "Enabled": true
+          }
+        }
+      ]
+    }
+  ],
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Tick": "1005"
+}

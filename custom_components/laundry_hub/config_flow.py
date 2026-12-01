@@ -8,6 +8,7 @@ this file.
 from __future__ import annotations
 
 import logging
+from asyncio import CancelledError
 from typing import Any
 
 import voluptuous as vol
@@ -71,12 +72,17 @@ async def _async_build_provider(
     hass: Any, provider_id: str, credentials: dict[str, Any], options: dict[str, Any] | None = None
 ) -> LaundryProvider:
     """Create and connect a provider for validation."""
-    provider = get_provider_class(provider_id)(
+    cls = get_provider_class(provider_id)
+    provider = cls(
         credentials,
-        session=async_get_clientsession(hass),
+        session=None if cls.requires_private_http_session else async_get_clientsession(hass),
         options=options or {},
     )
-    await provider.async_connect()
+    try:
+        await provider.async_connect()
+    except (Exception, CancelledError):
+        await provider.async_close()
+        raise
     return provider
 
 
@@ -213,8 +219,11 @@ class LaundryHubConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="no_venues")
         if user_input is not None:
             selected = user_input.get(CONF_VENUES) or [venue.id for venue in venues]
-            title = self._snapshot.account.name or self._credentials.get("username") or ""
-            name = user_input.get(CONF_NAME) or title or venues[0].name
+            name = user_input.get(CONF_NAME)
+            if not name or name == self._credentials.get("username"):
+                name = next(
+                    (venue.name for venue in venues if venue.id in selected), venues[0].name
+                )
             return self.async_create_entry(
                 title=str(name),
                 data={
@@ -233,7 +242,7 @@ class LaundryHubConfigFlow(ConfigFlow, domain=DOMAIN):
 
         schema = vol.Schema(
             {
-                vol.Optional(CONF_NAME, default=self._credentials.get("username") or ""): str,
+                vol.Optional(CONF_NAME, default=venues[0].name if len(venues) == 1 else ""): str,
                 vol.Optional(
                     CONF_VENUES, default=[venue.id for venue in venues]
                 ): selector.SelectSelector(
@@ -309,7 +318,7 @@ class LaundryHubOptionsFlow(OptionsFlow):
         current = entry.options
 
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            return self.async_create_entry(title="", data={**current, **user_input})
 
         schema = vol.Schema(
             {

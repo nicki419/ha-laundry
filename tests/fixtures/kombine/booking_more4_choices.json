@@ -1,0 +1,93 @@
+{
+  "Sections": [
+    {
+      "Title": "Hvilke maskiner vil du reservere?",
+      "Description": [
+        "Du har 2 reservationer tilbage"
+      ],
+      "Rows": [
+        {
+          "Book": {
+            "DayName": "mandag",
+            "Day": 7,
+            "Month": "december",
+            "Text": "Reservér",
+            "Infos": [
+              "Vaskemaskine 3",
+              "kl. 07:00 - 09:00"
+            ],
+            "CalendarId": 1,
+            "Session": "book-token-3",
+            "Occupied": 0
+          }
+        },
+        {
+          "Book": {
+            "DayName": "mandag",
+            "Day": 7,
+            "Month": "december",
+            "Text": "Reservér",
+            "Infos": [
+              "Vaskemaskine 2",
+              "kl. 07:00 - 09:00"
+            ],
+            "CalendarId": 1,
+            "Session": "book-token-2",
+            "Occupied": 0
+          }
+        },
+        {
+          "Book": {
+            "DayName": "mandag",
+            "Day": 7,
+            "Month": "december",
+            "Text": "Reservér",
+            "Infos": [
+              "Vaskemaskine 4",
+              "kl. 07:00 - 09:00"
+            ],
+            "CalendarId": 1,
+            "Session": "book-token-4",
+            "Occupied": 0
+          }
+        },
+        {
+          "Book": {
+            "DayName": "mandag",
+            "Day": 7,
+            "Month": "december",
+            "Text": "Reservér",
+            "Infos": [
+              "Vaskemaskine 5",
+              "kl. 07:00 - 09:00"
+            ],
+            "CalendarId": 1,
+            "Session": "book-token-5",
+            "Occupied": 0
+          }
+        },
+        {
+          "Book": {
+            "DayName": "mandag",
+            "Day": 7,
+            "Month": "december",
+            "Text": "Reservér",
+            "Infos": [
+              "Vaskemaskine 6",
+              "kl. 07:00 - 09:00"
+            ],
+            "CalendarId": 1,
+            "Session": "book-token-6",
+            "Occupied": 0
+          }
+        },
+        {
+          "Back": "OK"
+        }
+      ],
+      "Collapsed": false
+    }
+  ],
+  "Session": "response-session",
+  "Return": 100
+}

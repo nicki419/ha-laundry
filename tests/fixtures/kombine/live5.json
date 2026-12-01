@@ -1,0 +1,49 @@
+{
+  "Sections": [
+    {
+      "Name": "LiveL42",
+      "Title": "Testvej 1",
+      "Description": [
+        "Vaskeriet"
+      ],
+      "Collapsed": false,
+      "Rows": [
+        {
+          "Units": [
+            {
+              "SVG": "unit5/tok-wash-1",
+              "Text": "Vaskemaskine 1",
+              "Status": "Fri"
+            },
+            {
+              "SVG": "unit5/tok-wash-2",
+              "Text": "Vaskemaskine 2",
+              "Status": "Optaget",
+              "Process": "Resttid 36 minutter"
+            },
+            {
+              "SVG": "unit5/tok-dry-3",
+              "Text": "Tørretumbler 3",
+              "Status": "Optaget",
+              "Process": "Resttid 1 time 5 minutter"
+            },
+            {
+              "SVG": "unit5/tok-dry-4",
+              "Text": "Tørretumbler 4",
+              "Status": "Fri"
+            },
+            {
+              "SVG": "unit5/tok-iron-5",
+              "Text": "Mangel 5",
+              "Status": "Ude af drift"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "Return": 100,
+  "ReturnTime": 0,
+  "ServerId": 1,
+  "Tick": "1003"
+}

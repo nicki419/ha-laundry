@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.laundry_hub import coordinator as coordinator_module
+from custom_components.laundry_hub.calendar_feed import CalendarFeed
 from custom_components.laundry_hub.const import (
     CONF_PROVIDER,
     CONF_SCAN_INTERVAL,
@@ -46,7 +47,8 @@ def _coordinator(hass: HomeAssistant, provider: FakeProvider, **options) -> Laun
     """Build a coordinator without going through full entry setup."""
     entry = _entry(**options)
     entry.add_to_hass(hass)
-    return LaundryHubCoordinator(hass, entry, provider)
+    feed = CalendarFeed(hass, entry.entry_id)
+    return LaundryHubCoordinator(hass, entry, provider, feed)
 
 
 class ReloginRateLimitedProvider(FakeProvider):

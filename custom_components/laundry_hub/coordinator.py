@@ -11,9 +11,11 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
+from .calendar_feed import CalendarFeed
 from .const import (
     CONF_NOTIFY_ON_AVAILABLE,
     CONF_NOTIFY_ON_BOOKING,
@@ -95,7 +97,9 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
 
     config_entry: ConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, provider: LaundryProvider) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, provider: LaundryProvider, feed: CalendarFeed
+    ) -> None:
         """Create the coordinator for a config entry."""
         options = entry.options
         self._base_interval = timedelta(seconds=scan_interval_seconds(options))
@@ -118,6 +122,7 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
             config_entry=entry,
         )
         self.provider = provider
+        self._calendar_feed = feed
         self.entry = entry
         self._previous_states: dict[str, MachineState] = {}
         self._announced_reservations: set[str] = set()
@@ -151,8 +156,14 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
         return UpdateFailed(f"{self.entry.title}: {err}")
 
     # -- polling ---------------------------------------------------------
+    async def async_config_entry_first_refresh(self) -> None:
+        """Require a successful snapshot before setup can forward the entity platforms."""
+        await super().async_config_entry_first_refresh()
+        if not self.last_update_success or self.data is None:
+            raise ConfigEntryNotReady(f"{self.entry.title}: no initial laundry snapshot")
+
     async def _async_update_data(self) -> Snapshot:
-        """Fetch one snapshot, translating provider errors for Home Assistant."""
+        """Raise update errors so HA retries setup or keeps the last good data."""
         try:
             snapshot = await self.provider.async_fetch_snapshot()
         except LaundryAuthError as err:
@@ -180,6 +191,7 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
         # A successful poll returns to the configured interval (with fresh
         # jitter), undoing any rate-limit backoff.
         self.update_interval = self._next_interval()
+        await self._calendar_feed.async_update(snapshot, dt_util.utcnow())
         self._process_transitions(snapshot)
         return snapshot
 
@@ -334,7 +346,10 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
     @property
     def capabilities(self) -> dict[str, bool]:
         """Return the provider capability flags as a plain dict."""
-        return dataclass_flags(self.provider.capabilities)
+        return {
+            **dataclass_flags(self.provider.capabilities),
+            "history_prices": bool(self.data and self.data.history_prices),
+        }
 
     def machine(self, machine_id: str):
         """Return a machine from the latest snapshot."""
