@@ -188,7 +188,7 @@ async def async_setup_calendar(hass: HomeAssistant, entry: ConfigEntry) -> Calen
     feeds = hass.data.setdefault(_FEEDS, {})
     if (feed := feeds.get(entry.entry_id)) is None:
         feed = CalendarFeed(hass, entry.entry_id)
-        await feed.async_load(dt_util.utcnow())
+        await feed.async_load(_utcnow())
         feeds[entry.entry_id] = feed
     if getattr(hass, "http", None) is not None and not hass.data.get(_VIEW):
         hass.http.register_view(LaundryCalendarView())

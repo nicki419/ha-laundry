@@ -1,6 +1,6 @@
 """Exercise the calendar subscription through Home Assistant's HTTP stack."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
@@ -34,8 +34,8 @@ async def test_subscription_http_and_vendor_outage(
     hass.config.external_url = EXTERNAL
     hass.config.internal_url = INTERNAL
     booking = reservation(
-        datetime.fromisoformat("2026-12-01T14:00:00+00:00"),
-        datetime.fromisoformat("2026-12-01T16:00:00+00:00"),
+        NOW + timedelta(days=1, hours=2),
+        NOW + timedelta(days=1, hours=4),
     )
     provider.snapshot = snapshot(booking)
     entry = await _setup(hass, provider)
@@ -54,8 +54,8 @@ async def test_subscription_http_and_vendor_outage(
     body = await response.text()
     assert body.count("BEGIN:VEVENT") == 1
     assert "SUMMARY:Vaskemaskine 4 — Ryttervænget 28" in body
-    assert "DTSTART;TZID=Europe/Copenhagen:20261201T150000" in body
-    assert "DTEND;TZID=Europe/Copenhagen:20261201T170000" in body
+    assert f"DTSTART;TZID=Europe/Copenhagen:{booking.start.astimezone(ZONE):%Y%m%dT%H%M%S}" in body
+    assert f"DTEND;TZID=Europe/Copenhagen:{booking.end.astimezone(ZONE):%Y%m%dT%H%M%S}" in body
     assert TOKEN not in body and token not in body
     unknown = await client.get("/not-a-registered-path")
     assert unknown.status == 404
@@ -123,6 +123,29 @@ async def test_cancellation_is_visible_on_the_next_http_request(
     assert _field(after, "UID") == _field(before, "UID")
     assert _field(after, "STATUS") == "CANCELLED"
     assert int(_field(after, "SEQUENCE")) == int(_field(before, "SEQUENCE")) + 1
+
+
+async def test_subscription_omits_booking_after_its_end(
+    hass, hass_client_no_auth, hass_storage, provider, monkeypatch
+):
+    now = NOW
+    monkeypatch.setattr("custom_components.laundry_hub.calendar_feed._utcnow", lambda: now)
+    assert await async_setup_component(hass, "http", {"http": {}})
+    booking = reservation(NOW + timedelta(hours=1), NOW + timedelta(hours=2))
+    provider.snapshot = snapshot(booking)
+    entry = await _setup(hass, provider)
+    path = f"/api/laundry_hub/calendar/{entry.options[CONF_CALENDAR_TOKEN]}.ics"
+    client = await hass_client_no_auth()
+
+    before = await client.get(path)
+    assert before.status == 200
+    assert (await before.text()).count("BEGIN:VEVENT") == 1
+
+    # No vendor refresh: the next HTTP request alone must omit the ended booking.
+    now = booking.end + timedelta(seconds=1)
+    after = await client.get(path)
+    assert after.status == 200
+    assert "BEGIN:VEVENT" not in await after.text()
 
 
 async def test_cancelled_events_survive_store_round_trip_and_expire(hass, hass_storage):

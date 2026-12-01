@@ -13,9 +13,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.util import dt as dt_util
 
-from .calendar_feed import CalendarFeed
+from . import calendar_feed
 from .const import (
     CONF_NOTIFY_ON_AVAILABLE,
     CONF_NOTIFY_ON_BOOKING,
@@ -98,7 +97,11 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
     config_entry: ConfigEntry
 
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, provider: LaundryProvider, feed: CalendarFeed
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        provider: LaundryProvider,
+        feed: calendar_feed.CalendarFeed,
     ) -> None:
         """Create the coordinator for a config entry."""
         options = entry.options
@@ -191,7 +194,7 @@ class LaundryHubCoordinator(DataUpdateCoordinator[Snapshot]):
         # A successful poll returns to the configured interval (with fresh
         # jitter), undoing any rate-limit backoff.
         self.update_interval = self._next_interval()
-        await self._calendar_feed.async_update(snapshot, dt_util.utcnow())
+        await self._calendar_feed.async_update(snapshot, calendar_feed._utcnow())
         self._process_transitions(snapshot)
         return snapshot
 
