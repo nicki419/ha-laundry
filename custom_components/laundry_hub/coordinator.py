@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 from dataclasses import fields
 from datetime import datetime, timedelta
 from typing import Any
@@ -66,10 +67,17 @@ def reset_startup_stagger() -> None:
 
 
 def scan_interval_seconds(options: Any) -> int:
-    """Return the configured poll interval, clamped to the supported range."""
-    raw = options.get(CONF_SCAN_INTERVAL)
-    if raw is None:
-        raw = env_int(ENV_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    """Return the configured poll interval, clamped to the supported range.
+
+    The environment override is the operator's installation-wide throttle and
+    wins over the per-entry option — otherwise every entry (which always gets a
+    ``scan_interval`` at creation) would shadow it and there would be no way to
+    slow a whole instance down during an incident.
+    """
+    if os.environ.get(ENV_SCAN_INTERVAL, "").strip():
+        raw: Any = env_int(ENV_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    else:
+        raw = options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     try:
         seconds = int(float(raw))
     except (TypeError, ValueError):

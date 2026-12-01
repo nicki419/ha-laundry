@@ -87,10 +87,14 @@ def test_scan_interval_defaults_and_clamps() -> None:
 
 
 def test_scan_interval_environment_override(monkeypatch) -> None:
-    """An operator can set the interval once for the whole installation."""
+    """An operator can throttle the whole installation, beating every option."""
     monkeypatch.setenv("LAUNDRY_HUB_SCAN_INTERVAL", "300")
     assert scan_interval_seconds({}) == 300
-    # An explicit per-entry option wins over the process default.
+    # The installation-wide override wins over a per-entry option, so a single
+    # environment variable can slow every account down during an incident.
+    assert scan_interval_seconds({CONF_SCAN_INTERVAL: 90}) == 300
+    # A blank/garbage override falls back to the entry option.
+    monkeypatch.setenv("LAUNDRY_HUB_SCAN_INTERVAL", " ")
     assert scan_interval_seconds({CONF_SCAN_INTERVAL: 90}) == 90
 
 

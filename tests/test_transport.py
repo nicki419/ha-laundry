@@ -28,6 +28,7 @@ from custom_components.laundry_hub.transport import (
     jittered,
     pacer_for,
     parse_retry_after,
+    poll_jitter,
     reset_pacers,
     settings_from,
 )
@@ -339,6 +340,20 @@ def test_settings_from_options_are_clamped(monkeypatch) -> None:
 
     monkeypatch.setenv("LAUNDRY_HUB_REQUESTS_PER_MINUTE", "12")
     assert settings_from({"requests_per_minute": 90}).requests_per_minute == 12
+
+
+def test_poll_jitter_environment_wins_and_is_clamped(monkeypatch) -> None:
+    """The operator's jitter override beats the entry value and stays in range."""
+    monkeypatch.delenv("LAUNDRY_HUB_POLL_JITTER", raising=False)
+    assert poll_jitter({"poll_jitter": 0.2}) == 0.2
+    assert poll_jitter({"poll_jitter": 9.0}) == 0.5
+
+    monkeypatch.setenv("LAUNDRY_HUB_POLL_JITTER", "0.05")
+    assert poll_jitter({"poll_jitter": 0.2}) == 0.05
+    assert poll_jitter(None) == 0.05
+
+    monkeypatch.setenv("LAUNDRY_HUB_POLL_JITTER", "99")
+    assert poll_jitter({"poll_jitter": 0.2}) == 0.5
 
 
 # -- provider integration -------------------------------------------------

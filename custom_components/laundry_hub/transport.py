@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import email.utils
 import logging
+import os
 import random
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -172,10 +173,16 @@ def settings_from(options: Mapping[str, Any] | None = None) -> TransportSettings
 
 
 def poll_jitter(options: Mapping[str, Any] | None = None) -> float:
-    """Return the poll-interval jitter fraction (0 = perfectly periodic)."""
+    """Return the poll-interval jitter fraction (0 = perfectly periodic).
+
+    The environment override wins over the entry option, like every other knob,
+    so an operator can widen the spread for the whole installation.
+    """
+    if os.environ.get(ENV_POLL_JITTER, "").strip():
+        return clamp(env_float(ENV_POLL_JITTER, DEFAULT_POLL_JITTER), 0.0, MAX_POLL_JITTER)
     raw = (options or {}).get("poll_jitter")
     if raw is None:
-        return clamp(env_float(ENV_POLL_JITTER, DEFAULT_POLL_JITTER), 0.0, MAX_POLL_JITTER)
+        return DEFAULT_POLL_JITTER
     return clamp(_as_float(raw, DEFAULT_POLL_JITTER), 0.0, MAX_POLL_JITTER)
 
 

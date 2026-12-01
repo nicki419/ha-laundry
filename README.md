@@ -139,7 +139,7 @@ error. Nothing ever retries without at least a one-second delay.
 
 | Knob | Where | Default |
 |---|---|---|
-| `scan_interval` | options flow | 120 s |
+| `scan_interval` | options flow / `LAUNDRY_HUB_SCAN_INTERVAL` | 120 s |
 | `requests_per_minute` | options flow / `LAUNDRY_HUB_REQUESTS_PER_MINUTE` | 60 |
 | `request_timeout` | options flow / `LAUNDRY_HUB_REQUEST_TIMEOUT` | 20 s |
 | burst, retries, jitter, pacing | environment | 20, 2, 0.10, on |
