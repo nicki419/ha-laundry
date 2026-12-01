@@ -201,6 +201,33 @@ def test_bookings_fixture_keeps_local_day_group_and_times():
     assert "__" not in booking.id
 
 
+@pytest.mark.parametrize(
+    "heading",
+    ["Du har ikke bestilt noget.", "\n&nbsp;DU HAR&nbsp;IKKE BESTILT NOGET&nbsp;\n"],
+)
+def test_empty_bookings_fixture_parses_to_no_reservations(heading):
+    from custom_components.laundry_hub.providers.payperwash_portal import parse_bookings
+
+    html = fixture("bookings_empty").replace("Du har ikke bestilt noget.", heading)
+    assert parse_bookings(html, VENUE, LOCAL, NOW) == ()
+
+
+@pytest.mark.parametrize(
+    ("heading", "error"),
+    [
+        ("Booking page changed", "unexpected booking count heading"),
+        ("Dine nuværende bestillinger ( 2 )", "booking count does not match the listed rows"),
+        ("Du har ikke bestilt noget.", "booking count does not match the listed rows"),
+    ],
+)
+def test_bookings_fixture_rejects_unknown_heading_or_mismatched_count(heading, error):
+    from custom_components.laundry_hub.providers.payperwash_portal import parse_bookings
+
+    html = fixture("bookings").replace("Dine nuværende bestillinger ( 1 )", heading)
+    with pytest.raises(LaundryError, match=rf"BookingMain\.aspx: {error}"):
+        parse_bookings(html, VENUE, LOCAL, NOW)
+
+
 def test_balance_fixture_has_decimal_statement_and_dryer_and_washer_labels():
     from custom_components.laundry_hub.providers.payperwash_portal import parse_balance
 
@@ -549,6 +576,49 @@ async def test_booking_checks_portal_error_and_account_ownership(monkeypatch, re
     await provider.async_connect()
     with pytest.raises(LaundryBookingError, match=message):
         await provider.async_book("VASK", venue_id=VENUE, start=BOOK_START)
+
+
+async def test_cancelling_last_booking_succeeds_and_refreshes_to_empty(hass, monkeypatch):
+    from custom_components.laundry_hub.providers import payperwash
+
+    monkeypatch.setattr(payperwash, "_utcnow", lambda: NOW)
+    balance = fixture("balance").replace('id="hlNext"', 'id="hlNext" aria-disabled="true"')
+    cancel_field = f"{C}DataGridBookings$ctl02$ctl00"
+
+    class CancelSession(FakeSession):
+        async def post(self, url, *, data, **kwargs):
+            if cancel_field in data:
+                self.calls.append(("POST", url, data))
+                assert url == BASE + BOOK_PATH
+                assert data[cancel_field] == "Afbestille"
+                self.bookings = (BOOK_PATH, fixture("bookings_empty"))
+                return self.response(*self.bookings)
+            return await super().post(url, data=data, **kwargs)
+
+    session = CancelSession(balances=[balance, balance])
+    monkeypatch.setattr(
+        "custom_components.laundry_hub.async_create_clientsession", lambda _hass: session
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Odense", data={CONF_PROVIDER: "payperwash", CONF_CREDENTIALS: CONFIG}
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    coordinator = entry.runtime_data.coordinator
+    (booking,) = coordinator.data.reservations
+
+    await hass.services.async_call(
+        DOMAIN,
+        "cancel",
+        {"entry_id": entry.entry_id, "venue_id": VENUE, "reservation_id": booking.id},
+        blocking=True,
+    )
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert coordinator.data.reservations == ()
+    assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_cancel_does_not_claim_success_when_the_row_remains(monkeypatch):

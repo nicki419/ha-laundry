@@ -234,11 +234,15 @@ def _booking_rows(
     root = _root(html)
     heading = _text(root, "lbBokningarRubrik", BOOKINGS)
     count = re.fullmatch(r"Dine nuværende bestillinger\s*\(\s*(\d{1,5})\s*\)", heading)
-    if not count:
+    if count:
+        expected_count = int(count[1])
+    elif heading.casefold().removesuffix(".") == "du har ikke bestilt noget":
+        expected_count = 0
+    else:
         raise _shape(BOOKINGS, "unexpected booking count heading")
     table = root.by_id("DataGridBookings")
     rows = list(_row_cells(table)) if table is not None else []
-    if len(rows) != int(count[1]):
+    if len(rows) != expected_count:
         raise _shape(BOOKINGS, "booking count does not match the listed rows")
     reservations = []
     for cells in rows:
