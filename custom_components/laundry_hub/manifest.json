@@ -1,14 +1,14 @@
 {
   "domain": "laundry_hub",
-  "after_dependencies": ["http"],
   "name": "Laundry Hub",
+  "after_dependencies": ["http"],
   "codeowners": ["@nicki419"],
   "config_flow": true,
   "documentation": "https://github.com/nicki419/ha-laundry",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/nicki419/ha-laundry/issues",
+  "loggers": ["custom_components.laundry_hub"],
   "requirements": [],
-  "version": "0.1.0",
-  "loggers": ["custom_components.laundry_hub"]
+  "version": "0.1.0"
 }
