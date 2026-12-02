@@ -232,6 +232,49 @@ the web client renders. Names worth knowing:
 The `SVG` token is the machine's stable id; the number in `Text` is what the
 category labels refer to.
 
+### The programme is only in the statement, never on the live board
+
+`Process` is the only free-text field per machine, and for this tenant it carries
+the remaining time (`Resttid 36 minutter`, `Resttid 1 time 5 minutter`) while a
+machine runs and `Færdig` when it stops — no programme label at any point, for
+any machine, however the run was started.
+
+Three independent checks:
+
+1. **The vendor client has no programme field.** The live view
+   (`app/user/authenticated/app/live/live.html`) renders every section through
+   `app/shared/templates/section-row.html`, whose unit tile binds exactly three
+   values: `text: $data.Text` and, in the `aria-label`,
+   `Text + ' ' + Status + ' ' + Process`. `common.js` (the whole SPA bundle)
+   contains no other unit field, and the machine state image
+   (`/download/unit5/<token>/170.svg`) is only a progress ring. So the app a
+   resident uses cannot display a programme for a running machine either.
+2. **`Units/*` is not a state API.** `Units/Info1`, `Info5`, `Detail1`,
+   `Status1`, `Program1`, `Unit5`, `Page1` and `Show1` return SVG/PNG bytes;
+   `Units/Display1` returns only `Address` and `Guid`; `Units/Live1` and
+   `Units/Cmd1` an empty envelope; `Units/Action1` fails with HTTP 500
+   (`Specified argument was out of the range of value`). `Location/Live4`
+   answers `224` (not enabled) on this tenant. None of them describes a unit.
+3. **A day of polling produced no programme.** On 2026-12-02 the integration
+   polled `Location/Live5` every minute. Across 1,236 recorded samples with a
+   positive remaining time (11 machines: 7 washers, 4 dryers, 35 run starts),
+   the `program` sensor — fed only by `_parse_program(Process)` — was `unknown`
+   in every sample, `unavailable` only during restarts. `remaining_time` counted
+   down inside each run as usual.
+
+So "programme" is not a property of the live board. Where it does exist is the
+statement: every charge line's `Text` is the programme that was bought
+(`Program 8, Wool, 30°C, Color, Very, Rinse`; dryers append the purchased
+minutes, `Program 1, Lav, 40°C, 55 minutter`). Those lines are timestamped at
+the run **start** — 2026-11-29: 18:08 charge on Vaskemaskine 3 and a
+"🏁 Vaskemaskine 3 … er færdig" message at 18:54; 2026-09-25: 09:15/09:17
+charges and 09:53/09:55 finish messages — which is what lets a run be matched to
+a machine and to the finish notification.
+
+`User/Statement5` is per account, so the statement labels only the account's own
+runs. A neighbour's machine can never be named, and the integration must not
+promise one.
+
 ### Reservation quotas are per category
 
 `BookNew.Foot` states how many reservations are left **for that category**, so a
