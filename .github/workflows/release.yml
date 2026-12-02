@@ -39,10 +39,10 @@ jobs:
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Integration validation
-        # pyyaml is the only import scripts/validate_integration.py needs outside
-        # the standard library, and it is not preinstalled on the runner.
+        # pyyaml and pillow are the only non-stdlib imports the validation and
+        # brand scripts need, and neither is preinstalled on the runner.
         run: |
-          python -m pip install --upgrade pip pyyaml
+          python -m pip install --upgrade pip pyyaml pillow
           python scripts/validate_integration.py
           python scripts/generate_brand_icon.py --check
 
