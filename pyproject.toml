@@ -29,6 +29,7 @@ test = [
   "pytest-asyncio>=0.24",
   "pytest-homeassistant-custom-component>=0.13",
   "freezegun>=1.5",
+  "pillow>=10",  # regenerates the brand assets; no runtime use
   "ruff>=0.6",
 ]
 

@@ -39,14 +39,19 @@ Home Assistant  ──►  laundry_hub (core)  ──►  provider plugin  ─�
 
 ## Install
 
-HACS → custom repository, or copy manually:
+Home Assistant 2025.1 or newer. No extra Python packages.
 
-1. Copy `custom_components/laundry_hub` into your Home Assistant
-   `config/custom_components/` directory.
-2. Restart Home Assistant.
-3. Settings → Devices & services → Add integration → **Laundry Hub**.
-4. Pick a provider, enter your credentials, choose the laundry rooms you care
-   about.
+**With HACS** — Integrations → ⋮ → **Custom repositories**, add
+`https://github.com/nicki419/ha-laundry` with category **Integration**, install
+**Laundry Hub**, then restart Home Assistant. HACS installs the
+`laundry_hub.zip` asset from the latest
+[release](https://github.com/nicki419/ha-laundry/releases/latest).
+
+**Manually** — copy `custom_components/laundry_hub` into your Home Assistant
+`config/custom_components/` directory and restart.
+
+Then: Settings → Devices & services → Add integration → **Laundry Hub**. Pick a
+provider, enter your credentials, choose the laundry rooms you care about.
 
 The Lovelace card is served automatically at
 `/laundry_hub/laundry-hub-card.js` once the integration is set up. Add it to a
@@ -158,12 +163,12 @@ statement totals may include adjustments not shown as runs.
 | Balance | ✅ parsed from the account payload | ✅ confirmed |
 | Bookings (read) | ✅ parsed | ✅ confirmed |
 | Personal history and run prices | ✅ charges from the live account statement | — not available |
-| Book a machine | ❌ not mapped — capability disabled | ✅ group flow, plus calendar pass slots when `start` is given |
-| Cancel a booking | ❌ not mapped — capability disabled | ✅ `DelBookUserBookings` |
+| Book a machine | ✅ verified live (multi-unit and single-unit turn) | ✅ group flow, plus calendar pass slots when `start` is given |
+| Cancel a booking | ✅ verified live | ✅ `DelBookUserBookings` |
 | Notifications | ✅ derived locally from state changes | ✅ derived locally |
 
 The clients were initially mapped from the published APKs; the e-vaskeri
-read path has since been checked against a live account. Details and open
+read and write paths have since been checked against a live account. Details and open
 questions: [`docs/reverse-engineering/`](docs/reverse-engineering/).
 
 ### Electrolux PayPerWash (Vision Web)
@@ -365,7 +370,7 @@ code testable against recorded fixtures.
 python -m venv .venv
 .venv/bin/pip install -e ".[test]"
 
-.venv/bin/python -m pytest tests/       # 92 tests, no network
+.venv/bin/python -m pytest tests/       # 261 tests, no network
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 .venv/bin/python scripts/validate_integration.py

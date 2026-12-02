@@ -27,7 +27,7 @@ jobs:
           # Deliberately not `pip install -e .`: an editable install registers a
           # path hook that Home Assistant's test harness trips over. The tests add
           # the repo root to sys.path themselves.
-          pip install pytest pytest-asyncio ruff pyyaml freezegun \
+          pip install pytest pytest-asyncio ruff pyyaml freezegun pillow \
             "pytest-homeassistant-custom-component"
 
       - name: Ruff lint
@@ -41,6 +41,12 @@ jobs:
 
       - name: Mock package is in sync with its generator
         run: python scripts/generate_laundry_mocks.py --check
+
+      - name: Brand assets are in sync with their generator
+        run: python scripts/generate_brand_icon.py --check
+
+      - name: Release notes exist for the manifest version
+        run: python scripts/check_release.py
 
       - name: Pytest
         run: pytest tests/ -q

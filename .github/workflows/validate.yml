@@ -1,0 +1,31 @@
+name: Validate
+
+# Mirrors the two checks HACS asks for before a repository can be added to the
+# default list: the HACS action itself and hassfest for the integration layout.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  hacs:
+    name: HACS validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: HACS validation
+        uses: hacs/action@main
+        with:
+          category: integration
+
+  hassfest:
+    name: hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: hassfest
+        uses: home-assistant/actions/hassfest@master
