@@ -257,7 +257,7 @@ Three independent checks:
    answers `224` (not enabled) on this tenant. None of them describes a unit.
 3. **A day of polling produced no programme.** On 2026-12-02 the integration
    polled `Location/Live5` every minute. Across 1,236 recorded samples with a
-   positive remaining time (11 machines: 7 washers, 4 dryers, 35 run starts),
+   positive remaining time (11 machines: 7 washers, 4 dryers, 34 run starts),
    the `program` sensor — fed only by `_parse_program(Process)` — was `unknown`
    in every sample, `unavailable` only during restarts. `remaining_time` counted
    down inside each run as usual.
